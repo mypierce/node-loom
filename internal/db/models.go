@@ -1,0 +1,176 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrNodeName = errors.New("node name is required")
+	ErrNodeRole = errors.New("role must be line, landing, or both")
+)
+
+type Node struct {
+	ID         string `json:"id"`
+	Token      string `json:"-"`
+	PublicIPv4 string `json:"public_ipv4"`
+	PublicIPv6 string `json:"public_ipv6"`
+	Arch       string `json:"arch"`
+	CreatedAt  int64  `json:"created_at"`
+	NodeFields
+}
+
+type NodeFields struct {
+	Name         string `json:"name"`
+	Role         string `json:"role"`
+	Region       string `json:"region"`
+	Tags         string `json:"tags"`
+	OverrideHost string `json:"override_host"`
+}
+
+type Inbound struct {
+	ID, NodeID, Name, Protocol, ConfigJSON string
+	ListenPort                             int
+	Enabled                                bool
+	CreatedAt                              int64
+}
+
+type Route struct {
+	ID, Name, Mode, EntryNodeID, EntryInboundID, LandingNodeID, LandingInboundID string
+	EntryListenPort, SortOrder                                                   int
+	Enabled                                                                      bool
+	CreatedAt                                                                    int64
+}
+
+type Setting struct {
+	Key, Value string
+}
+
+const nodeColumns = `id, token, name, role, COALESCE(region, ''), COALESCE(tags, ''),
+	COALESCE(public_ipv4, ''), COALESCE(public_ipv6, ''), COALESCE(arch, ''),
+	COALESCE(override_host, ''), created_at`
+
+func (f *NodeFields) normalize() error {
+	f.Name = strings.TrimSpace(f.Name)
+	f.Role = strings.TrimSpace(f.Role)
+	f.Region = strings.TrimSpace(f.Region)
+	f.Tags = strings.TrimSpace(f.Tags)
+	f.OverrideHost = strings.TrimSpace(f.OverrideHost)
+	if f.Name == "" {
+		return ErrNodeName
+	}
+	switch f.Role {
+	case "":
+		f.Role = "both"
+	case "line", "landing", "both":
+	default:
+		return ErrNodeRole
+	}
+	return nil
+}
+
+func (s *Store) CreateNode(ctx context.Context, fields NodeFields) (Node, error) {
+	if err := fields.normalize(); err != nil {
+		return Node{}, err
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return Node{}, err
+	}
+	n := Node{ID: id.String(), Token: NewToken(), CreatedAt: time.Now().Unix(), NodeFields: fields}
+	_, err = s.ExecContext(ctx, `INSERT INTO nodes (id, token, name, role, region, tags, override_host, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, n.ID, n.Token, n.Name, n.Role, n.Region, n.Tags, n.OverrideHost, n.CreatedAt)
+	return n, err
+}
+
+func scanNode(row interface{ Scan(...any) error }) (Node, error) {
+	var n Node
+	err := row.Scan(&n.ID, &n.Token, &n.Name, &n.Role, &n.Region, &n.Tags,
+		&n.PublicIPv4, &n.PublicIPv6, &n.Arch, &n.OverrideHost, &n.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return n, err
+}
+
+func (s *Store) Node(ctx context.Context, id string) (Node, error) {
+	return scanNode(s.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE id = ?", id))
+}
+
+func (s *Store) NodeByToken(ctx context.Context, token string) (Node, error) {
+	return scanNode(s.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE token = ?", token))
+}
+
+func (s *Store) ListNodes(ctx context.Context) ([]Node, error) {
+	rows, err := s.QueryContext(ctx, "SELECT "+nodeColumns+" FROM nodes ORDER BY created_at, name, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	nodes := make([]Node, 0)
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes, rows.Err()
+}
+
+func (s *Store) UpdateNode(ctx context.Context, id string, fields NodeFields) (Node, error) {
+	if err := fields.normalize(); err != nil {
+		return Node{}, err
+	}
+	return scanNode(s.QueryRowContext(ctx, `UPDATE nodes SET name = ?, role = ?, region = ?, tags = ?, override_host = ?
+		WHERE id = ? RETURNING `+nodeColumns, fields.Name, fields.Role, fields.Region, fields.Tags, fields.OverrideHost, id))
+}
+
+func (s *Store) UpdateRegistration(ctx context.Context, id, token, arch, ipv4, ipv6 string) error {
+	return requireRow(s.ExecContext(ctx, "UPDATE nodes SET arch = ?, public_ipv4 = ?, public_ipv6 = ? WHERE id = ? AND token = ?",
+		arch, ipv4, ipv6, id, token))
+}
+
+func (s *Store) DeleteNode(ctx context.Context, id string) error {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := requireRow(tx.ExecContext(ctx, "DELETE FROM nodes WHERE id = ?", id)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM settings WHERE key = ?", trafficPrefix+id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func requireRow(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) Setting(ctx context.Context, key string) (Setting, error) {
+	setting := Setting{Key: key}
+	err := s.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = ?", key).Scan(&setting.Value)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return setting, err
+}

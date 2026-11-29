@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>探针总览 · PulseRelay</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101414;
+      --panel: #171d1d;
+      --hover: #222c2a;
+      --line: #303b38;
+      --text: #e8efec;
+      --muted: #a0b2ac;
+      --accent: #81dfbc;
+      --alert: #f2a598;
+    }
+    [x-cloak] { display: none !important; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+    h1, h2, p { margin: 0; text-wrap: pretty; }
+    header { border-bottom: 1px solid var(--line); }
+    .shell { max-width: 1320px; margin-inline: auto; padding-inline: clamp(1rem, 4vw, 3rem); }
+    .brand-mark { width: 1rem; height: 1rem; border: 2px solid var(--accent); border-radius: 4px; box-shadow: inset 0 0 0 3px var(--bg); background: var(--accent); }
+    .mono, .reading { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    .online { color: var(--accent); }
+    .danger { color: var(--alert); }
+    .headline { font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.2; font-weight: 650; }
+    .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.9rem; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
+    .button:hover { background: var(--hover); }
+    .button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 650; }
+    .button.primary:hover { filter: brightness(.92); }
+    .button.danger { color: var(--alert); }
+    .button:disabled { opacity: .55; cursor: wait; }
+    .button:focus-visible, .field:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .summary { border-block: 1px solid var(--line); }
+    .summary > div + div { border-left: 1px solid var(--line); }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+    .empty { border: 1px dashed var(--line); border-radius: 12px; }
+    .badge { border: 1px solid var(--line); border-radius: 5px; padding: 0.1rem 0.45rem; overflow-wrap: anywhere; }
+    .dot { display: inline-block; width: .5rem; height: .5rem; background: currentColor; border-radius: 50%; }
+    .rule { border-top: 1px solid var(--line); }
+    .reading { font-size: .83rem; }
+    .wrap { overflow-wrap: anywhere; }
+    progress { width: 100%; height: 4px; display: block; accent-color: var(--accent); }
+    dialog { position: fixed; inset: 0; margin: auto; padding: 1.5rem; max-height: calc(100% - 2rem); width: min(29rem, calc(100% - 2rem)); overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 80px #0008; }
+    dialog::backdrop { background: #070909b8; }
+    .field { background: var(--bg); color: var(--text); display: block; width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: .55rem .7rem; margin-top: .35rem; min-height: 44px; font: inherit; }
+  </style>
+</head>
+<body x-data="dashboard">
+  <header>
+    <div class="shell flex min-h-17 items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="mono font-semibold tracking-tight">PulseRelay</span>
+      </div>
+      <div x-cloak>
+        <button class="button" type="button" x-show="auth" :disabled="busy" @click="logout">退出登录</button>
+        <button class="button" type="button" x-show="ready && !auth" @click="show('login')">登录</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell py-8 sm:py-11">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <h1 class="headline">探针总览</h1>
+        <p class="muted mt-2" x-cloak x-show="auth">每 2 秒刷新<span x-show="updatedAt" x-text="updatedAt ? ' · 更新于 ' + updatedAt : ''"></span></p>
+      </div>
+      <button x-cloak x-show="auth" class="button primary" type="button" @click="edit()">新增主机</button>
+    </div>
+
+    <p class="muted mt-8" x-show="!ready" role="status">正在连接面板…</p>
+    <p x-cloak x-show="pageError" x-text="pageError" class="danger mt-5" role="alert"></p>
+
+    <div x-cloak x-show="auth">
+      <dl class="summary mt-7 grid grid-cols-3">
+        <div class="py-3.5"><dt class="muted text-sm">全部主机</dt><dd class="mono mt-1 text-2xl" x-text="nodes.length"></dd></div>
+        <div class="px-4 py-3.5 sm:px-6"><dt class="muted text-sm">在线</dt><dd class="mono online mt-1 text-2xl" x-text="onlineCount"></dd></div>
+        <div class="px-4 py-3.5 sm:px-6"><dt class="muted text-sm">离线</dt><dd class="mono mt-1 text-2xl" x-text="nodes.length - onlineCount"></dd></div>
+      </dl>
+      <div x-show="!nodes.length" class="empty mt-6 py-12 px-4 text-center">
+        <p class="font-semibold">尚未添加主机</p>
+        <p class="muted mt-2">添加主机以获取 Agent 接入命令。</p>
+      </div>
+
+      <section x-show="nodes.length" class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="主机">
+        <template x-for="node in nodes" :key="node.id">
+          <article class="card flex flex-col gap-4 p-4 sm:p-5">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <h2 class="wrap text-lg font-semibold" x-text="node.name"></h2>
+                <div class="muted mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span class="badge" x-text="roleLabel(node.role)"></span>
+                  <span class="wrap" x-show="node.region" x-text="node.region"></span>
+                  <span class="mono" x-show="node.arch" x-text="node.arch"></span>
+                </div>
+              </div>
+              <span class="flex shrink-0 items-center gap-2 text-sm" :class="node.online ? 'online' : 'muted'">
+                <i class="dot" aria-hidden="true"></i><span x-text="node.online ? '在线' : '离线'"></span>
+              </span>
+            </div>
+
+            <p class="muted wrap text-sm" x-show="node.tags" x-text="node.tags"></p>
+            <p class="mono muted wrap text-xs" x-show="address(node)" x-text="address(node)"></p>
+
+            <div class="rule pt-4" x-show="node.online && node.metrics">
+              <div class="grid grid-cols-3 gap-3">
+                <template x-for="reading in readings(node.metrics)" :key="reading.label">
+                  <div>
+                    <div class="muted text-xs" x-text="reading.label"></div>
+                    <div class="reading mt-1" x-text="reading.text"></div>
+                    <progress class="mt-2" :aria-label="reading.label" :value="reading.value" max="100"></progress>
+                    <div class="muted wrap mt-1 text-xs" x-show="reading.detail" x-text="reading.detail"></div>
+                  </div>
+                </template>
+              </div>
+              <dl class="mt-4 grid grid-cols-2 gap-3 text-xs">
+                <div><dt class="muted">下载速率</dt><dd class="reading" x-text="bytes(node.metrics?.rx_bps) + '/s'"></dd></div>
+                <div><dt class="muted">上传速率</dt><dd class="reading" x-text="bytes(node.metrics?.tx_bps) + '/s'"></dd></div>
+                <div><dt class="muted">TCP 连接</dt><dd class="reading" x-text="node.metrics?.tcp_conns"></dd></div>
+                <div><dt class="muted">运行时长</dt><dd class="reading" x-text="uptime(node.metrics?.uptime_sec)"></dd></div>
+              </dl>
+              <div class="mt-3 flex flex-wrap gap-2 text-xs">
+                <template x-for="[target, latency] in Object.entries(node.metrics?.pings || {})" :key="target">
+                  <span class="badge muted"><span x-text="target === 'panel' ? '面板延迟' : target"></span> <span class="reading" x-text="latency.toFixed(1) + ' ms'"></span></span>
+                </template>
+                <span class="muted" x-show="node.metrics && !Object.keys(node.metrics.pings || {}).length">暂无延迟读数</span>
+              </div>
+            </div>
+
+            <p class="rule muted pt-4 text-sm" x-show="!node.online || !node.metrics"
+               x-text="node.online ? '等待首条指标' : node.last_seen ? '最后上报 ' + dateTime(node.last_seen) : '等待 Agent 接入'"></p>
+
+            <dl class="grid grid-cols-2 gap-3 text-xs" x-show="node.traffic">
+              <div><dt class="muted">累计下载</dt><dd class="reading" x-text="bytes(node.traffic?.rx_total)"></dd></div>
+              <div><dt class="muted">累计上传</dt><dd class="reading" x-text="bytes(node.traffic?.tx_total)"></dd></div>
+            </dl>
+            <div class="mt-auto">
+              <p x-show="node.last_seen && node.online && node.metrics" class="muted mb-3 text-xs" x-text="'最后上报 ' + dateTime(node.last_seen)"></p>
+              <div class="rule flex flex-wrap gap-2 pt-3">
+                <button class="button" type="button" :disabled="busy" @click="access(node)">接入</button>
+                <button class="button" type="button" :disabled="busy" @click="edit(node)">编辑</button>
+                <button class="button danger" type="button" :disabled="busy" @click="confirmRemoval(node)">删除</button>
+              </div>
+            </div>
+          </article>
+        </template>
+      </section>
+    </div>
+  </main>
+
+  <dialog x-ref="dialog" aria-labelledby="dialog-title" @cancel.prevent="close" @close="mode = ''; password = ''; setup = null">
+    <div class="flex items-center justify-between gap-3">
+      <h2 id="dialog-title" class="text-xl font-semibold" x-text="dialogTitle"></h2>
+      <button class="button" type="button" :disabled="busy" @click="close">关闭</button>
+    </div>
+    <p x-show="dialogError" x-text="dialogError" class="danger mt-3" role="alert"></p>
+
+    <form x-show="mode === 'login'" @submit.prevent="login" class="mt-5">
+      <label>管理员密码
+        <input x-ref="password" x-model="password" class="field" type="password" autocomplete="current-password" required>
+      </label>
+      <button class="button primary mt-4" type="submit" :disabled="busy" x-text="busy ? '正在登录…' : '登录'"></button>
+    </form>
+
+    <form x-show="mode === 'edit'" @submit.prevent="save" class="mt-5 space-y-3">
+      <label class="block">主机名称
+        <input x-ref="name" x-model="form.name" class="field" maxlength="120" required>
+      </label>
+      <div class="grid grid-cols-2 gap-3">
+        <label>角色
+          <select x-model="form.role" class="field">
+            <option value="line">线路 · line</option>
+            <option value="landing">落地 · landing</option>
+            <option value="both">双角色 · both</option>
+          </select>
+        </label>
+        <label>区域
+          <input x-model="form.region" class="field" placeholder="例如 HK" maxlength="64">
+        </label>
+      </div>
+      <label class="block">标签
+        <input x-model="form.tags" class="field" placeholder="使用逗号分隔" maxlength="512">
+      </label>
+      <label class="block">连接地址覆盖
+        <input x-model="form.override_host" class="field" placeholder="可选，域名或 IP" maxlength="255">
+      </label>
+      <button class="button primary" type="submit" :disabled="busy" x-text="busy ? '正在保存…' : '保存'"></button>
+    </form>
+
+    <div x-show="mode === 'setup'" class="mt-5">
+      <p class="muted text-sm">在 <span class="wrap" x-text="setup?.name"></span> 上运行 Agent。</p>
+      <label class="mt-4 block">接入命令
+        <textarea x-ref="command" class="field" rows="3" readonly :value="setupCommand"></textarea>
+      </label>
+      <div class="mt-4 flex items-center gap-3">
+        <button class="button primary" type="button" @click="copyCommand">复制命令</button>
+        <span class="muted text-sm" role="status" x-text="copyStatus"></span>
+      </div>
+    </div>
+
+    <div x-show="mode === 'remove'" class="mt-5">
+      <p class="wrap">删除 <strong x-text="target?.name"></strong> 后，该主机的 Agent 将断开连接。</p>
+      <button class="button danger mt-4" type="button" :disabled="busy" @click="remove" x-text="busy ? '正在删除…' : '确认删除'"></button>
+    </div>
+  </dialog>
+  <noscript><p class="shell">请启用 JavaScript 以使用探针面板。</p></noscript>
+
+  <script>
+    document.addEventListener('alpine:init', () => {
+      Alpine.data('dashboard', () => ({
+        nodes: [], ready: false, auth: false, busy: false, mode: '', password: '',
+        pageError: '', dialogError: '', updatedAt: '', copyStatus: '', poll: null,
+        target: null, setup: null, form: {}, generation: 0, refreshing: false,
+
+        init() {
+          this.refresh();
+          this.poll = setInterval(() => this.refresh(), 2000);
+        },
+        destroy() { clearInterval(this.poll); },
+        get onlineCount() { return this.nodes.filter(node => node.online).length; },
+        get dialogTitle() {
+          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', remove: '删除主机' }[this.mode] || '';
+        },
+        get setupCommand() {
+          return this.setup ? './agent --server ' + location.origin + ' --token ' + this.setup.token : '';
+        },
+        async request(path, method = 'GET', data) {
+          const options = { method, cache: 'no-store', signal: AbortSignal.timeout(10000) };
+          if (data !== undefined) {
+            options.headers = { 'Content-Type': 'application/json' };
+            options.body = JSON.stringify(data);
+          }
+          const response = await fetch(path, options);
+          if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw Object.assign(new Error(body.error || '请求失败（' + response.status + '）'), { status: response.status });
+          }
+          return response.status === 204 ? null : response.json();
+        },
+        async refresh(force = false) {
+          if (!force && (this.refreshing || (this.ready && !this.auth && !this.pageError))) return;
+          const generation = ++this.generation;
+          this.refreshing = true;
+          try {
+            const nodes = await this.request('/api/nodes/metrics');
+            if (generation !== this.generation) return;
+            this.nodes = nodes;
+            this.auth = true;
+            this.pageError = '';
+            this.updatedAt = new Date().toLocaleTimeString();
+          } catch (error) {
+            if (generation !== this.generation) return;
+            if (error.status === 401) this.requireLogin();
+            else this.pageError = '无法刷新探针数据，正在重试。';
+          } finally {
+            if (generation === this.generation) {
+              this.ready = true;
+              this.refreshing = false;
+            }
+          }
+        },
+        requireLogin() {
+          this.generation++;
+          this.refreshing = false;
+          this.ready = true;
+          this.auth = false;
+          this.nodes = [];
+          this.updatedAt = '';
+          this.pageError = '';
+          this.setup = null;
+          if (this.mode !== 'login') this.show('login');
+        },
+        show(mode) {
+          this.dialogError = '';
+          this.mode = mode;
+          if (!this.$refs.dialog.open) this.$refs.dialog.showModal();
+          this.$nextTick(() => {
+            if (this.mode === 'login') this.$refs.password.focus();
+            if (this.mode === 'edit') this.$refs.name.focus();
+          });
+        },
+        close() {
+          if (!this.busy) this.$refs.dialog.close();
+        },
+        async action(callback, fallback) {
+          if (this.busy) return;
+          this.busy = true;
+          this.dialogError = '';
+          try {
+            await callback();
+          } catch (error) {
+            if (error.status === 401 && this.mode !== 'login') this.requireLogin();
+            else if (this.$refs.dialog.open) this.dialogError = error.status ? this.errorText(error) : fallback;
+            else this.pageError = fallback;
+          } finally {
+            this.busy = false;
+          }
+        },
+        login() {
+          return this.action(async () => {
+            await this.request('/api/login', 'POST', { password: this.password });
+            this.password = '';
+            this.$refs.dialog.close();
+            this.auth = true;
+            await this.refresh(true);
+          }, '登录失败，请重试。');
+        },
+        logout() {
+          return this.action(async () => {
+            await this.request('/api/logout', 'POST');
+            this.requireLogin();
+          }, '退出失败，请重试。');
+        },
+        edit(node = null) {
+          this.target = node;
+          this.form = { name: node?.name || '', role: node?.role || 'both', region: node?.region || '',
+            tags: node?.tags || '', override_host: node?.override_host || '' };
+          this.show('edit');
+        },
+        save() {
+          return this.action(async () => {
+            if (this.target) {
+              await this.request('/api/nodes/' + this.target.id, 'PUT', this.form);
+              this.$refs.dialog.close();
+            } else {
+              this.setup = await this.request('/api/nodes', 'POST', this.form);
+              this.copyStatus = '';
+              this.show('setup');
+            }
+            await this.refresh(true);
+          }, '保存失败，请重试。');
+        },
+        access(node) {
+          return this.action(async () => {
+            this.setup = await this.request('/api/nodes/' + node.id);
+            this.copyStatus = '';
+            this.show('setup');
+          }, '无法获取接入命令。');
+        },
+        confirmRemoval(node) {
+          this.target = node;
+          this.show('remove');
+        },
+        remove() {
+          return this.action(async () => {
+            await this.request('/api/nodes/' + this.target.id, 'DELETE');
+            this.$refs.dialog.close();
+            await this.refresh(true);
+          }, '删除失败，请重试。');
+        },
+        async copyCommand() {
+          try {
+            await navigator.clipboard.writeText(this.setupCommand);
+            this.copyStatus = '已复制';
+          } catch {
+            this.$refs.command.select();
+            this.copyStatus = '已选中命令，可手动复制';
+          }
+        },
+        errorText(error) {
+          const messages = {
+            'invalid password': '密码不正确。',
+            'not found': '主机已删除或不存在。',
+            'node name is required': '请输入主机名称。',
+            'role must be line, landing, or both': '请选择有效角色。',
+          };
+          return messages[error.message] || '请求失败（' + error.status + '）。';
+        },
+        roleLabel(role) { return { line: '线路', landing: '落地', both: '双角色' }[role] || role; },
+        address(node) { return node.override_host || [node.public_ipv4, node.public_ipv6].filter(Boolean).join(' · '); },
+        bytes(value) {
+          if (value == null) return '—';
+          const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'];
+          const index = value > 0 ? Math.min(Math.floor(Math.log2(value) / 10), units.length - 1) : 0;
+          return (value / 1024 ** index).toFixed(index ? 1 : 0) + ' ' + units[index];
+        },
+        readings(metrics) {
+          if (!metrics) return [];
+          const cpu = metrics.cpu_pct;
+          const memory = metrics.mem_total ? metrics.mem_used / metrics.mem_total * 100 : 0;
+          const disk = metrics.disk_total ? metrics.disk_used / metrics.disk_total * 100 : 0;
+          return [
+            { label: 'CPU', value: cpu, text: cpu.toFixed(1) + '%' },
+            { label: '内存', value: memory, text: memory.toFixed(1) + '%', detail: this.bytes(metrics.mem_used) + ' / ' + this.bytes(metrics.mem_total) },
+            { label: '硬盘', value: disk, text: disk.toFixed(1) + '%', detail: this.bytes(metrics.disk_used) + ' / ' + this.bytes(metrics.disk_total) },
+          ];
+        },
+        uptime(seconds) {
+          if (seconds == null) return '—';
+          const days = Math.floor(seconds / 86400);
+          const hours = Math.floor(seconds / 3600) % 24;
+          return days ? days + ' 天 ' + hours + ' 小时' : hours + ' 小时 ' + Math.floor(seconds / 60) % 60 + ' 分';
+        },
+        dateTime(value) { return value ? new Date(value).toLocaleString() : '—'; },
+      }));
+    });
+  </script>
+</body>
+</html>

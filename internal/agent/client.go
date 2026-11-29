@@ -1,0 +1,184 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"pulse-relay/internal/proto"
+)
+
+const (
+	initialBackoff = time.Second
+	maxBackoff     = 30 * time.Second
+)
+
+func Run(ctx context.Context, server, token, name string) error {
+	endpoint, panel, err := agentEndpoint(server)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(token) == "" {
+		return errors.New("--token is required")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name, _ = os.Hostname()
+		if name == "" {
+			name = "pulserelay-agent"
+		}
+	}
+
+	backoff := initialBackoff
+	var samples collector
+	for ctx.Err() == nil {
+		healthy, err := connect(ctx, endpoint, panel, token, name, &samples)
+		if ctx.Err() != nil {
+			break
+		}
+		if healthy {
+			backoff = initialBackoff
+		}
+		wait := backoff - rand.N(backoff/4)
+		slog.Warn("agent disconnected", "error", err, "retry_in", wait)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+	return nil
+}
+
+func agentEndpoint(server string) (string, string, error) {
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return "", "", errors.New("--server is required")
+	}
+	if !strings.Contains(server, "://") {
+		server = "ws://" + server
+	}
+	endpoint, err := url.Parse(server)
+	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil ||
+		endpoint.Fragment != "" || endpoint.RawQuery != "" || endpoint.ForceQuery {
+		return "", "", errors.New("--server must be a valid panel URL")
+	}
+	switch endpoint.Scheme {
+	case "http", "ws":
+		endpoint.Scheme = "ws"
+	case "https", "wss":
+		endpoint.Scheme = "wss"
+	default:
+		return "", "", errors.New("--server must use http, https, ws, or wss")
+	}
+	if endpoint.Path != "" && endpoint.Path != "/" && endpoint.Path != proto.AgentPath {
+		return "", "", fmt.Errorf("--server must point to the panel root or %s", proto.AgentPath)
+	}
+	endpoint.Path, endpoint.RawPath = proto.AgentPath, ""
+	port := endpoint.Port()
+	if port == "" {
+		port = "80"
+		if endpoint.Scheme == "wss" {
+			port = "443"
+		}
+	}
+	return endpoint.String(), net.JoinHostPort(endpoint.Hostname(), port), nil
+}
+
+func connect(ctx context.Context, endpoint, panel, token, name string, samples *collector) (bool, error) {
+	headers := http.Header{"Authorization": {"Bearer " + token}}
+	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 5 * time.Second}
+	conn, response, err := dialer.DialContext(ctx, endpoint, headers)
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+			return false, fmt.Errorf("WebSocket handshake: %s", response.Status)
+		}
+		return false, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	conn.SetReadLimit(64 << 10)
+
+	ipv4, ipv6 := publicAddresses()
+	registration := proto.Register{Hostname: name, OS: runtime.GOOS, Arch: runtime.GOARCH, IPv4: ipv4, IPv6: ipv6}
+	if err := writeMessage(conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: registration}); err != nil {
+		return false, err
+	}
+	slog.Info("agent connected", "server", endpoint, "name", name)
+	readErr := make(chan error, 1)
+	go func() {
+		for {
+			if _, _, err := conn.NextReader(); err != nil {
+				readErr <- err
+				return
+			}
+		}
+	}()
+
+	connectedAt := time.Now()
+	ticker := time.NewTicker(proto.MetricsInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case err := <-readErr:
+			return time.Since(connectedAt) >= proto.AgentTimeout, err
+		case <-ticker.C:
+			sampleCtx, cancel := context.WithTimeout(ctx, proto.MetricsInterval)
+			metrics, err := samples.collect(sampleCtx, panel)
+			cancel()
+			if err != nil {
+				slog.Warn("collect metrics", "error", err)
+				continue
+			}
+			if err := writeMessage(conn, proto.Message[proto.Metrics]{Type: proto.TypeMetrics, Data: metrics}); err != nil {
+				return time.Since(connectedAt) >= proto.AgentTimeout, err
+			}
+		}
+	}
+}
+
+func writeMessage[T any](conn *websocket.Conn, message proto.Message[T]) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	return conn.WriteJSON(message)
+}
+
+func publicAddresses() (ipv4, ipv6 string) {
+	addresses, _ := net.InterfaceAddrs()
+	carrierNAT := netip.MustParsePrefix("100.64.0.0/10")
+	for _, address := range addresses {
+		prefix, err := netip.ParsePrefix(address.String())
+		if err != nil {
+			continue
+		}
+		ip := prefix.Addr().Unmap()
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || carrierNAT.Contains(ip) {
+			continue
+		}
+		if ip.Is4() && ipv4 == "" {
+			ipv4 = ip.String()
+		}
+		if ip.Is6() && ipv6 == "" {
+			ipv6 = ip.String()
+		}
+	}
+	return ipv4, ipv6
+}

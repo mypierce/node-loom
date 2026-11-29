@@ -1,0 +1,193 @@
+package hub
+
+import (
+	"context"
+	"log/slog"
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"pulse-relay/internal/db"
+	"pulse-relay/internal/proto"
+)
+
+type Snapshot struct {
+	Online   bool            `json:"online"`
+	LastSeen *time.Time      `json:"last_seen"`
+	Agent    *proto.Register `json:"agent,omitempty"`
+	Metrics  *proto.Metrics  `json:"metrics,omitempty"`
+	Traffic  *db.Traffic     `json:"traffic,omitempty"`
+}
+
+type nodeState struct {
+	conn     *websocket.Conn
+	lastSeen time.Time
+	agent    *proto.Register
+	metrics  *proto.Metrics
+	traffic  *db.Traffic
+}
+
+type Hub struct {
+	mu      sync.RWMutex
+	flushMu sync.Mutex
+	nodes   map[string]nodeState
+	dirty   map[string]db.Traffic
+	closed  bool
+}
+
+func New(totals map[string]db.Traffic) *Hub {
+	h := &Hub{nodes: make(map[string]nodeState), dirty: make(map[string]db.Traffic)}
+	for id, total := range totals {
+		h.nodes[id] = nodeState{traffic: &total}
+	}
+	return h
+}
+
+func (h *Hub) Attach(id string, conn *websocket.Conn, registration proto.Register) bool {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return false
+	}
+	state := h.nodes[id]
+	previous := state.conn
+	state.conn = conn
+	state.agent = &registration
+	state.metrics = nil
+	state.lastSeen = time.Now().UTC()
+	h.nodes[id] = state
+	h.mu.Unlock()
+	if previous != nil {
+		previous.Close()
+	}
+	return true
+}
+
+func (h *Hub) Report(id string, conn *websocket.Conn, metrics proto.Metrics) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state, ok := h.nodes[id]
+	if !ok || state.conn != conn {
+		return false
+	}
+	metrics.Pings = maps.Clone(metrics.Pings)
+	if metrics.Pings == nil {
+		metrics.Pings = make(map[string]float64)
+	}
+	state.metrics = &metrics
+	state.lastSeen = time.Now().UTC()
+	totals := db.Traffic{RXTotal: metrics.RXTotal, TXTotal: metrics.TXTotal}
+	if state.traffic == nil || *state.traffic != totals {
+		state.traffic = &totals
+		h.dirty[id] = totals
+	}
+	h.nodes[id] = state
+	return true
+}
+
+func (h *Hub) Detach(id string, conn *websocket.Conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if state, ok := h.nodes[id]; ok && state.conn == conn {
+		state.conn = nil
+		h.nodes[id] = state
+	}
+}
+
+func (h *Hub) Remove(id string) {
+	h.mu.Lock()
+	conn := h.nodes[id].conn
+	delete(h.nodes, id)
+	delete(h.dirty, id)
+	h.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
+}
+
+func (h *Hub) Close() {
+	h.mu.Lock()
+	h.closed = true
+	var connections []*websocket.Conn
+	for id, state := range h.nodes {
+		if state.conn != nil {
+			connections = append(connections, state.conn)
+			state.conn = nil
+			h.nodes[id] = state
+		}
+	}
+	h.mu.Unlock()
+	for _, conn := range connections {
+		conn.Close()
+	}
+}
+
+func (h *Hub) Snapshots() map[string]Snapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	now := time.Now()
+	result := make(map[string]Snapshot, len(h.nodes))
+	for id, state := range h.nodes {
+		snapshot := Snapshot{Online: state.conn != nil && now.Sub(state.lastSeen) < proto.AgentTimeout}
+		if !state.lastSeen.IsZero() {
+			snapshot.LastSeen = &state.lastSeen
+		}
+		if state.agent != nil {
+			registration := *state.agent
+			snapshot.Agent = &registration
+		}
+		if state.metrics != nil {
+			metrics := *state.metrics
+			metrics.Pings = maps.Clone(metrics.Pings)
+			snapshot.Metrics = &metrics
+		}
+		if state.traffic != nil {
+			traffic := *state.traffic
+			snapshot.Traffic = &traffic
+		}
+		result[id] = snapshot
+	}
+	return result
+}
+
+func (h *Hub) Run(ctx context.Context, store *db.Store) {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			flushCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := h.Flush(flushCtx, store)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Error("save traffic totals", "error", err)
+			}
+		}
+	}
+}
+
+func (h *Hub) Flush(ctx context.Context, store *db.Store) error {
+	h.flushMu.Lock()
+	defer h.flushMu.Unlock()
+	h.mu.RLock()
+	totals := maps.Clone(h.dirty)
+	h.mu.RUnlock()
+	if len(totals) == 0 {
+		return nil
+	}
+	if err := store.SaveTraffic(ctx, totals); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, saved := range totals {
+		if current, ok := h.dirty[id]; ok && current == saved {
+			delete(h.dirty, id)
+		}
+	}
+	return nil
+}

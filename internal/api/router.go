@@ -1,0 +1,101 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"sync"
+	"time"
+
+	"pulse-relay/internal/db"
+	"pulse-relay/internal/hub"
+	"pulse-relay/internal/proto"
+	"pulse-relay/web"
+)
+
+type server struct {
+	store          *db.Store
+	hub            *hub.Hub
+	passwordHash   string
+	secureCookie   bool
+	sessionsMu     sync.Mutex
+	sessions       map[string]time.Time
+	registrationMu sync.Mutex
+}
+
+func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool) (http.Handler, error) {
+	setting, err := store.Setting(ctx, db.AdminPasswordHash)
+	if err != nil {
+		return nil, err
+	}
+	s := &server{
+		store: store, hub: agents, passwordHash: setting.Value,
+		secureCookie: secureCookie, sessions: make(map[string]time.Time),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", web.Index)
+	mux.HandleFunc("GET "+proto.AgentPath, s.agent)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("GET /api/nodes", s.requireLogin(s.listNodes))
+	mux.HandleFunc("POST /api/nodes", s.requireLogin(s.createNode))
+	mux.HandleFunc("GET /api/nodes/{id}", s.requireLogin(s.getNode))
+	mux.HandleFunc("PUT /api/nodes/{id}", s.requireLogin(s.updateNode))
+	mux.HandleFunc("DELETE /api/nodes/{id}", s.requireLogin(s.deleteNode))
+	mux.HandleFunc("GET /api/nodes/metrics", s.requireLogin(s.metrics))
+
+	protection := http.NewCrossOriginProtection()
+	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, "cross-origin request")
+	}))
+	return protection.Handler(mux), nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		slog.Debug("write API response", "error", err)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "application/json required")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "expected one JSON object")
+		return false
+	}
+	return true
+}
+
+func handleDBError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, db.ErrNodeName), errors.Is(err, db.ErrNodeRole):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		slog.Error("database request failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+	}
+}
