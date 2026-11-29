@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+main() {
+    local panel={{shellQuote .PanelURL}}
+    local token={{shellQuote .NodeToken}}
+    local arch agent_path=/usr/local/bin/pulserelay-agent
+    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    umask 077
+
+    if [[ "$(uname -s)" != Linux ]] || ! command -v systemctl >/dev/null; then
+        printf '%s\n' 'PulseRelay Agent installation requires Linux with systemd.' >&2
+        return 1
+    fi
+    if [[ "$EUID" -ne 0 ]]; then
+        printf '%s\n' 'Run the installer with sudo bash.' >&2
+        return 1
+    fi
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) printf 'Unsupported architecture: %s\n' "$(uname -m)" >&2; return 1 ;;
+    esac
+
+    if ! command -v sing-box >/dev/null; then
+        printf '%s\n' 'sing-box is missing. Install it in /usr/local/bin before enabling proxy inbounds.' >&2
+    fi
+    if ! command -v realm >/dev/null; then
+        printf '%s\n' 'realm is missing. Install it in /usr/local/bin before enabling Realm routes.' >&2
+    fi
+
+    work_dir=$(mktemp -d)
+    trap 'rm -rf -- "$work_dir"' EXIT
+
+    if curl --proto '=http,https' --proto-redir '=http,https' -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
+        install -m 0755 "$work_dir/agent" "$agent_path"
+    elif [[ ! -x "$agent_path" ]]; then
+        printf 'Place pulserelay-agent-linux-%s in the panel dist/ directory, or install it as %s on this host.\n' "$arch" "$agent_path" >&2
+        return 1
+    fi
+
+    install -d -m 0700 /etc/pulserelay
+    printf 'PULSERELAY_SERVER=%s\nPULSERELAY_NODE_TOKEN=%s\n' "$panel" "$token" > "$work_dir/agent.env"
+    install -m 0600 "$work_dir/agent.env" /etc/pulserelay/agent.env
+    cat > "$work_dir/pulserelay-agent.service" <<'UNIT'
+[Unit]
+Description=PulseRelay Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=/etc/pulserelay/agent.env
+ExecStart=/usr/local/bin/pulserelay-agent --state-dir /var/lib/pulserelay
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    install -m 0644 "$work_dir/pulserelay-agent.service" /etc/systemd/system/pulserelay-agent.service
+    systemctl daemon-reload
+    systemctl enable pulserelay-agent.service
+    systemctl restart pulserelay-agent.service
+    printf '%s\n' 'PulseRelay Agent installed and started.'
+}
+
+main "$@"

@@ -19,6 +19,12 @@ func main() {
 	singboxBin := flag.String("singbox-bin", "sing-box", "path to the sing-box executable")
 	realmBin := flag.String("realm-bin", "realm", "path to the realm executable")
 	flag.Parse()
+	if *server == "" {
+		*server = os.Getenv("PULSERELAY_SERVER")
+	}
+	if *token == "" {
+		*token = os.Getenv("PULSERELAY_NODE_TOKEN")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

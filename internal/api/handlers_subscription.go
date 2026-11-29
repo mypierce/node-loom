@@ -1,0 +1,69 @@
+package api
+
+import (
+	"crypto/subtle"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	"pulse-relay/internal/compiler"
+	"pulse-relay/internal/db"
+)
+
+func (s *server) subscription(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	token, err := s.store.Setting(ctx, db.SubToken)
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.PathValue("sub_token")), []byte(token.Value)) != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid subscription token")
+		return
+	}
+	target := r.URL.Query().Get("target")
+	if target != "clash" && target != "v2ray" {
+		writeError(w, http.StatusBadRequest, "target must be clash or v2ray")
+		return
+	}
+	inputs, err := s.store.SubscriptionInputs(ctx)
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+
+	var body []byte
+	var meta compiler.SubscriptionMetadata
+	contentType := "text/yaml; charset=utf-8"
+	if target == "clash" {
+		body, err = compiler.CompileClashSubscription(inputs)
+	} else {
+		body, meta, err = compiler.CompileURISubscription(inputs)
+		contentType = "text/plain; charset=utf-8"
+	}
+	if err != nil {
+		slog.Error("compile subscription", "error", err)
+		writeError(w, http.StatusInternalServerError, "subscription compilation failed")
+		return
+	}
+	if target == "clash" {
+		w.Header().Set("Subscription-Userinfo", "upload=0; download=0; total=0; expire=0")
+		w.Header().Set("Profile-Update-Interval", "24")
+	} else {
+		w.Header().Set("X-PulseRelay-Skipped-Count", strconv.Itoa(meta.SkippedCount))
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(body)
+}
+
+func (s *server) subscriptionPreview(w http.ResponseWriter, r *http.Request) {
+	inputs, err := s.store.SubscriptionInputs(r.Context())
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, compiler.PreviewSubscription(inputs))
+}

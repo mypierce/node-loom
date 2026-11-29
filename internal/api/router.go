@@ -39,6 +39,9 @@ func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Index)
 	mux.HandleFunc("GET "+proto.AgentPath, s.agent)
+	mux.HandleFunc("GET /sub/{sub_token}", s.subscription)
+	mux.HandleFunc("GET /install.sh", s.installAgent)
+	mux.HandleFunc("GET /dl/agent/{arch}", s.downloadAgent)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/nodes", s.requireLogin(s.listNodes))
@@ -56,6 +59,10 @@ func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 	mux.HandleFunc("PUT /api/routes/{id}", s.requireLogin(s.updateRoute))
 	mux.HandleFunc("DELETE /api/routes/{id}", s.requireLogin(s.deleteRoute))
 	mux.HandleFunc("POST /api/tools/keygen", s.requireLogin(s.keygen))
+	mux.HandleFunc("GET /api/settings", s.requireLogin(s.getSettings))
+	mux.HandleFunc("PUT /api/settings", s.requireLogin(s.updateSettings))
+	mux.HandleFunc("POST /api/settings/sub-token/rotate", s.requireLogin(s.rotateSubToken))
+	mux.HandleFunc("GET /api/subscription/preview", s.requireLogin(s.subscriptionPreview))
 
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

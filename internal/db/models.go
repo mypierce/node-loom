@@ -160,3 +160,7 @@ func (s *Store) Setting(ctx context.Context, key string) (Setting, error) {
 	}
 	return setting, err
 }
+
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	return requireRow(s.ExecContext(ctx, "UPDATE settings SET value = ? WHERE key = ?", value, key))
+}

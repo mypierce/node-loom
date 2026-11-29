@@ -57,6 +57,8 @@
     .services-dialog { width: min(43rem, calc(100% - 2rem)); }
     .route-path { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .75rem; }
     .field.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .85rem; }
+    .subscription-table th, .subscription-table td { padding: .75rem 1rem; text-align: left; vertical-align: top; }
+    .subscription-table tbody tr { border-top: 1px solid var(--line); }
   </style>
 </head>
 <body x-data="dashboard">
@@ -77,11 +79,12 @@
     <nav x-cloak x-show="auth" class="mb-6 flex flex-wrap gap-2" aria-label="面板视图">
       <button type="button" class="button" :aria-pressed="view === 'nodes'" @click="switchView('nodes')">探针总览</button>
       <button type="button" class="button" :aria-pressed="view === 'routes'" @click="switchView('routes')">链路编排</button>
+      <button type="button" class="button" :aria-pressed="view === 'subscriptions'" @click="switchView('subscriptions')">订阅中心</button>
     </nav>
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 class="headline" x-text="view === 'routes' ? '链路编排' : '探针总览'">探针总览</h1>
-        <p class="muted mt-2" x-cloak x-show="auth">每 2 秒刷新<span x-show="updatedAt" x-text="updatedAt ? ' · 更新于 ' + updatedAt : ''"></span></p>
+        <h1 class="headline" x-text="viewTitles[view]">探针总览</h1>
+        <p class="muted mt-2" x-cloak x-show="auth && view !== 'subscriptions'">每 2 秒刷新<span x-show="updatedAt" x-text="updatedAt ? ' · 更新于 ' + updatedAt : ''"></span></p>
       </div>
       <button x-cloak x-show="auth && view === 'nodes'" class="button primary" type="button" @click="edit()">新增主机</button>
       <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || !nodes.length" @click="editRoute()">新增链路</button>
@@ -166,6 +169,7 @@
               <p x-show="node.last_seen && node.online && node.metrics" class="muted mb-3 text-xs" x-text="'最后上报 ' + dateTime(node.last_seen)"></p>
               <div class="rule flex flex-wrap gap-2 pt-3">
                 <button class="button" type="button" :disabled="busy" @click="openServices(node)">节点服务</button>
+                <button class="button" type="button" :disabled="busy" @click="access(node, 'install')">安装命令</button>
                 <button class="button" type="button" :disabled="busy" @click="access(node)">接入</button>
                 <button class="button" type="button" :disabled="busy" @click="edit(node)">编辑</button>
                 <button class="button danger" type="button" :disabled="busy" @click="confirmRemoval(node)">删除</button>
@@ -216,6 +220,72 @@
         </template>
       </ul>
     </section>
+
+    <section x-cloak x-show="auth && view === 'subscriptions'" class="mt-7 space-y-6" aria-label="订阅中心">
+      <p x-show="!settings && !pageError" class="muted" role="status">正在加载订阅…</p>
+      <div x-show="settings" class="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
+        <section class="card min-w-0 space-y-4 p-5" aria-labelledby="subscription-links">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="subscription-links" class="text-lg font-semibold">订阅地址</h2>
+            <button class="button danger" type="button" :disabled="busy" @click="show('rotate-sub-token')">重置订阅密钥</button>
+          </div>
+          <div>
+            <label for="clash-subscription-url">Clash / Mihomo</label>
+            <div class="flex items-end gap-2">
+              <input id="clash-subscription-url" x-ref="clashURL" class="field mono min-w-0" type="text" readonly :value="subscriptionURL('clash')">
+              <button class="button shrink-0" type="button" aria-label="复制 Clash / Mihomo 订阅地址" @click="copySubscription($refs.clashURL)">复制</button>
+            </div>
+          </div>
+          <div>
+            <label for="uri-subscription-url">Shadowrocket / v2rayN</label>
+            <div class="flex items-end gap-2">
+              <input id="uri-subscription-url" x-ref="uriURL" class="field mono min-w-0" type="text" readonly :value="subscriptionURL('v2ray')">
+              <button class="button shrink-0" type="button" aria-label="复制 Shadowrocket / v2rayN 订阅地址" @click="copySubscription($refs.uriURL)">复制</button>
+            </div>
+          </div>
+          <p class="muted text-sm" x-show="subscriptionStatus" x-text="subscriptionStatus" role="status"></p>
+        </section>
+
+        <form class="card min-w-0 space-y-3 p-5" @submit.prevent="saveSettings">
+          <label class="block text-lg font-semibold" for="panel-external-url">面板外部访问地址</label>
+          <input id="panel-external-url" x-model="panelURLDraft" class="field mono" type="url" placeholder="https://panel.example.com"
+                 aria-describedby="panel-url-help" @input="settingsStatus = ''">
+          <p id="panel-url-help" class="muted text-sm">用于生成订阅与安装命令。留空时使用当前页面的访问地址。</p>
+          <div class="flex flex-wrap items-center gap-3">
+            <button class="button primary" type="submit" :disabled="busy">保存地址</button>
+            <span class="muted text-sm" x-text="settingsStatus" role="status"></span>
+          </div>
+        </form>
+      </div>
+
+      <section x-show="publishedRoutes !== null" class="card min-w-0 overflow-hidden" aria-labelledby="published-routes">
+        <div class="p-5">
+          <h2 id="published-routes" class="text-lg font-semibold">已发布节点</h2>
+          <p class="muted mt-1 text-sm">客户端链式仅支持 Clash / Mihomo，URI 订阅会跳过这些节点。</p>
+        </div>
+        <p x-show="!publishedRoutes?.length" class="rule muted px-5 py-6">暂无可导出的节点。</p>
+        <div x-show="publishedRoutes?.length" class="rule overflow-x-auto">
+          <table class="subscription-table w-full text-sm">
+            <thead class="muted">
+              <tr><th scope="col">节点</th><th scope="col">导出模式</th><th scope="col">协议与地址</th><th scope="col">格式</th></tr>
+            </thead>
+            <tbody>
+              <template x-for="route in publishedRoutes || []" :key="route.id">
+                <tr>
+                  <td class="wrap font-semibold" x-text="route.name"></td>
+                  <td class="wrap" x-text="routeModes[route.mode]"></td>
+                  <td>
+                    <span x-text="protocolLabel(route.protocol)"></span>
+                    <span class="mono muted wrap block text-xs" x-text="route.address"></span>
+                  </td>
+                  <td class="muted" x-text="route.mode === 'client_chain' ? '仅 Clash' : 'Clash / URI'"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
   </main>
 
   <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit'].includes(mode) && 'services-dialog'"
@@ -258,14 +328,22 @@
       <button class="button primary" type="submit" :disabled="busy" x-text="busy ? '正在保存…' : '保存'"></button>
     </form>
 
-    <div x-show="mode === 'setup'" class="mt-5">
+    <div x-show="mode === 'setup' || mode === 'install'" class="mt-5">
       <p class="muted text-sm">在 <span class="wrap" x-text="setup?.name"></span> 上运行 Agent。</p>
-      <label class="mt-4 block">接入命令
+      <label class="mt-4 block"><span x-text="mode === 'install' ? 'Linux 安装命令' : '手动接入命令'"></span>
         <textarea x-ref="command" class="field" rows="3" readonly :value="setupCommand"></textarea>
       </label>
       <div class="mt-4 flex items-center gap-3">
         <button class="button primary" type="button" @click="copyCommand">复制命令</button>
         <span class="muted text-sm" role="status" x-text="copyStatus"></span>
+      </div>
+    </div>
+
+    <div x-show="mode === 'rotate-sub-token'" class="mt-5">
+      <p class="wrap">重置后，现有订阅地址会立即失效。需要将新地址导入客户端。</p>
+      <div class="mt-4 flex gap-2">
+        <button class="button danger" type="button" :disabled="busy" @click="rotateSubToken">确认重置</button>
+        <button class="button" type="button" :disabled="busy" @click="close">取消</button>
       </div>
     </div>
 
@@ -439,6 +517,8 @@
         view: 'nodes', routes: [], routesLoaded: false, routeDraft: emptyRoute(), routeToDelete: null,
         routeInbounds: { entry: [], landing: [] },
         routeModes: { direct: '直连', relay_realm: 'Realm 透明中转', relay_singbox: 'sing-box 链式中转', client_chain: '客户端链式' },
+        viewTitles: { nodes: '探针总览', routes: '链路编排', subscriptions: '订阅中心' },
+        settings: null, panelURLDraft: '', settingsStatus: '', subscriptionStatus: '', publishedRoutes: null,
 
         init() {
           this.refresh();
@@ -447,10 +527,18 @@
         destroy() { clearInterval(this.poll); },
         get onlineCount() { return this.nodes.filter(node => node.online).length; },
         get dialogTitle() {
-          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路', 'route-remove': '删除链路' }[this.mode] || '';
+          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', install: '安装命令',
+            remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路',
+            'route-remove': '删除链路', 'rotate-sub-token': '重置订阅密钥' }[this.mode] || '';
         },
+        get panelOrigin() { return this.settings?.panel_external_url || location.origin; },
         get setupCommand() {
-          return this.setup ? './agent --server ' + location.origin + ' --token ' + this.setup.token : '';
+          if (!this.setup) return '';
+          if (this.mode === 'install') {
+            const query = new URLSearchParams({ token: this.setup.token });
+            return "curl -fsSL '" + this.panelOrigin + "/install.sh?" + query + "' | sudo bash";
+          }
+          return './agent --server ' + location.origin + ' --token ' + this.setup.token;
         },
         async request(path, method = 'GET', data) {
           const options = { method, cache: 'no-store', signal: AbortSignal.timeout(10000) };
@@ -470,9 +558,12 @@
           const generation = ++this.generation;
           this.refreshing = true;
           try {
-            const [nodes, routes] = await Promise.all([
+            const inSubscriptions = this.view === 'subscriptions';
+            const [nodes, routes, settings, publishedRoutes] = await Promise.all([
               this.request('/api/nodes/metrics'),
               this.view === 'routes' ? this.request('/api/routes') : null,
+              inSubscriptions && !this.settings ? this.request('/api/settings') : null,
+              inSubscriptions ? this.request('/api/subscription/preview') : null,
             ]);
             if (generation !== this.generation) return;
             this.nodes = nodes;
@@ -480,13 +571,18 @@
               this.routes = routes;
               this.routesLoaded = true;
             }
+            if (settings) {
+              this.settings = settings;
+              this.panelURLDraft = settings.panel_external_url;
+            }
+            if (publishedRoutes) this.publishedRoutes = publishedRoutes;
             this.auth = true;
             this.pageError = '';
             this.updatedAt = new Date().toLocaleTimeString();
           } catch (error) {
             if (generation !== this.generation) return;
             if (error.status === 401) this.requireLogin();
-            else this.pageError = this.view === 'routes' ? '无法刷新链路数据，正在重试。' : '无法刷新探针数据，正在重试。';
+            else this.pageError = '无法刷新' + this.viewTitles[this.view] + '数据，正在重试。';
           } finally {
             if (generation === this.generation) {
               this.ready = true;
@@ -502,6 +598,7 @@
           this.nodes = [];
           this.routes = [];
           this.routesLoaded = false;
+          this.clearSubscriptions();
           this.view = 'nodes';
           this.clearRouteDraft();
           this.updatedAt = '';
@@ -564,18 +661,24 @@
               await this.request('/api/nodes/' + this.target.id, 'PUT', this.form);
               this.$refs.dialog.close();
             } else {
+              this.settings = await this.request('/api/settings');
               this.setup = await this.request('/api/nodes', 'POST', this.form);
               this.copyStatus = '';
-              this.show('setup');
+              this.show('install');
             }
             await this.refresh(true);
           }, '保存失败，请重试。');
         },
-        access(node) {
+        access(node, mode = 'setup') {
           return this.action(async () => {
-            this.setup = await this.request('/api/nodes/' + node.id);
+            const [setup, settings] = await Promise.all([
+              this.request('/api/nodes/' + node.id),
+              mode === 'install' ? this.request('/api/settings') : null,
+            ]);
+            this.setup = setup;
+            if (settings) this.settings = settings;
             this.copyStatus = '';
-            this.show('setup');
+            this.show(mode);
           }, '无法获取接入命令。');
         },
         confirmRemoval(node) {
@@ -683,7 +786,34 @@
           if (this.view === view) return;
           this.view = view;
           this.routesLoaded = false;
+          if (view === 'subscriptions') this.clearSubscriptions();
           this.refresh(true);
+        },
+        clearSubscriptions() {
+          this.settings = null;
+          this.panelURLDraft = '';
+          this.settingsStatus = '';
+          this.subscriptionStatus = '';
+          this.publishedRoutes = null;
+        },
+        subscriptionURL(target) {
+          if (!this.settings?.sub_token) return '';
+          return this.panelOrigin + '/sub/' + encodeURIComponent(this.settings.sub_token) + '?target=' + target;
+        },
+        saveSettings() {
+          return this.action(async () => {
+            this.settings = await this.request('/api/settings', 'PUT', { panel_external_url: this.panelURLDraft });
+            this.panelURLDraft = this.settings.panel_external_url;
+            this.settingsStatus = '已保存';
+            this.subscriptionStatus = '';
+          }, '无法保存面板外部访问地址。');
+        },
+        rotateSubToken() {
+          return this.action(async () => {
+            this.settings = await this.request('/api/settings/sub-token/rotate', 'POST');
+            this.subscriptionStatus = '已生成新的订阅地址';
+            this.$refs.dialog.close();
+          }, '无法重置订阅密钥。');
         },
         clearRouteDraft() {
           this.routeDraft = emptyRoute();
@@ -805,14 +935,22 @@
         syncLabel(node) {
           return { synced: '配置已同步', error: '配置同步失败' }[node.sync_status] || '配置待同步';
         },
-        async copyCommand() {
+        async copyField(field) {
           try {
-            await navigator.clipboard.writeText(this.setupCommand);
-            this.copyStatus = '已复制';
+            await navigator.clipboard.writeText(field.value);
+            return '已复制';
           } catch {
-            this.$refs.command.select();
-            this.copyStatus = '已选中命令，可手动复制';
+            field.focus();
+            field.select();
+            if (document.execCommand('copy')) return '已复制';
+            return '已选中，可手动复制';
           }
+        },
+        async copyCommand() {
+          this.copyStatus = await this.copyField(this.$refs.command);
+        },
+        async copySubscription(field) {
+          this.subscriptionStatus = await this.copyField(field);
         },
         errorText(error) {
           const messages = {
@@ -824,6 +962,7 @@
             'listen_port must be between 1 and 65535': '监听端口必须在 1–65535 之间。',
             'listen_port already in use on this node': '该主机的入站或 Realm 链路已占用此端口。',
             'route name is required': '请输入链路名称。',
+            'panel_external_url must be an HTTP or HTTPS origin': '请输入 HTTP 或 HTTPS 地址，地址中无需填写路径。',
             'entry_inbound_id already used by an enabled direct or relay_singbox route': '该入口入站已被启用的直连或 sing-box 链路占用。',
           };
           return messages[error.message] || error.message;
