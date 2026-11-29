@@ -1,6 +1,8 @@
 package proto
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"time"
 )
@@ -55,6 +57,11 @@ type ApplyAck struct {
 type ApplyConfig struct {
 	Version       string            `json:"version"`
 	SingboxConfig json.RawMessage   `json:"singbox_config"`
-	RealmConfig   string            `json:"realm_config"`
-	PingTargets   map[string]string `json:"ping_targets"`
+	RealmConfig   string            `json:"realm_config,omitempty"`
+	PingTargets   map[string]string `json:"ping_targets,omitempty"`
+}
+
+func ConfigVersion(config []byte) string {
+	digest := sha256.Sum256(config)
+	return "sha256-" + hex.EncodeToString(digest[:])
 }

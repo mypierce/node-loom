@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"pulse-relay/internal/compiler"
 	"pulse-relay/internal/db"
 	"pulse-relay/internal/proto"
 )
@@ -58,9 +59,12 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 	// recreate an in-memory node after its token has been deleted.
 	s.registrationMu.Lock()
 	err = s.store.UpdateRegistration(r.Context(), node.ID, node.Token, report.Arch, report.IPv4, report.IPv6)
-	attached := err == nil && s.hub.Attach(node.ID, conn, *report)
+	var changes <-chan struct{}
+	if err == nil {
+		changes = s.hub.Attach(node.ID, conn, *report)
+	}
 	s.registrationMu.Unlock()
-	if !attached {
+	if changes == nil {
 		if err != nil && !errors.Is(err, db.ErrNotFound) {
 			slog.Error("register agent", "node_id", node.ID, "error", err)
 		}
@@ -68,33 +72,60 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.hub.Detach(node.ID, conn)
+	pushCtx, cancelPush := context.WithCancel(r.Context())
+	pushDone := make(chan struct{})
+	go func() {
+		defer close(pushDone)
+		s.hub.PushConfigs(pushCtx, node.ID, conn, changes, func(ctx context.Context) (json.RawMessage, error) {
+			inbounds, err := s.store.ListInbounds(ctx, node.ID)
+			if err != nil {
+				slog.Error("load inbounds for agent", "node_id", node.ID, "error", err)
+				return nil, errors.New("could not load node inbounds")
+			}
+			return compiler.CompileSingbox(inbounds)
+		})
+	}()
+	defer func() {
+		cancelPush()
+		conn.Close()
+		<-pushDone
+	}()
 
 	for {
 		if err := conn.SetReadDeadline(time.Now().Add(proto.AgentTimeout)); err != nil {
 			return
 		}
-		if !s.readMetrics(conn, node.ID) {
+		if !s.readAgentMessage(conn, node.ID) {
 			return
 		}
 	}
 }
 
-func (s *server) readMetrics(conn *websocket.Conn, id string) bool {
+func (s *server) readAgentMessage(conn *websocket.Conn, id string) bool {
 	var message proto.Message[json.RawMessage]
 	if err := conn.ReadJSON(&message); err != nil {
 		return false
 	}
-	if message.Type != proto.TypeMetrics {
-		closeAgent(conn, websocket.ClosePolicyViolation, "expected metrics")
+	switch message.Type {
+	case proto.TypeMetrics:
+		var metrics *proto.Metrics
+		if err := json.Unmarshal(message.Data, &metrics); err != nil || metrics == nil ||
+			metrics.CPUPct < 0 || metrics.CPUPct > 100 || metrics.TCPConns < 0 {
+			closeAgent(conn, websocket.CloseInvalidFramePayloadData, "invalid metrics")
+			return false
+		}
+		return s.hub.Report(id, conn, *metrics)
+	case proto.TypeApplyAck:
+		var ack *proto.ApplyAck
+		if err := json.Unmarshal(message.Data, &ack); err != nil || ack == nil || ack.Version == "" {
+			closeAgent(conn, websocket.CloseInvalidFramePayloadData, "invalid apply acknowledgement")
+			return false
+		}
+		return s.hub.AckConfig(id, conn, *ack)
+	default:
+		closeAgent(conn, websocket.ClosePolicyViolation, "expected metrics or apply acknowledgement")
 		return false
 	}
-	var metrics *proto.Metrics
-	if err := json.Unmarshal(message.Data, &metrics); err != nil || metrics == nil ||
-		metrics.CPUPct < 0 || metrics.CPUPct > 100 || metrics.TCPConns < 0 {
-		closeAgent(conn, websocket.CloseInvalidFramePayloadData, "invalid metrics")
-		return false
-	}
-	return s.hub.Report(id, conn, *metrics)
 }
 
 func closeAgent(conn *websocket.Conn, code int, message string) {

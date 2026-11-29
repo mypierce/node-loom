@@ -50,6 +50,11 @@
     dialog { position: fixed; inset: 0; margin: auto; padding: 1.5rem; max-height: calc(100% - 2rem); width: min(29rem, calc(100% - 2rem)); overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 80px #0008; }
     dialog::backdrop { background: #070909b8; }
     .field { background: var(--bg); color: var(--text); display: block; width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: .55rem .7rem; margin-top: .35rem; min-height: 44px; font: inherit; }
+    .sync-error { position: relative; }
+    .sync-error summary { cursor: pointer; }
+    .sync-popover { position: absolute; z-index: 2; inset-inline-end: 0; top: calc(100% + .5rem); width: min(20rem, calc(100vw - 3.5rem)); max-height: 14rem; overflow: auto; padding: .75rem; white-space: pre-wrap; box-shadow: 0 8px 24px #0008; }
+    .services-dialog { width: min(43rem, calc(100% - 2rem)); }
+    .field.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .85rem; }
   </style>
 </head>
 <body x-data="dashboard">
@@ -101,9 +106,18 @@
                   <span class="mono" x-show="node.arch" x-text="node.arch"></span>
                 </div>
               </div>
-              <span class="flex shrink-0 items-center gap-2 text-sm" :class="node.online ? 'online' : 'muted'">
-                <i class="dot" aria-hidden="true"></i><span x-text="node.online ? '在线' : '离线'"></span>
-              </span>
+              <div class="flex shrink-0 flex-col items-end gap-2">
+                <span class="flex items-center gap-2 text-sm" :class="node.online ? 'online' : 'muted'">
+                  <i class="dot" aria-hidden="true"></i><span x-text="node.online ? '在线' : '离线'"></span>
+                </span>
+                <span x-show="node.sync_status !== 'error'" class="text-xs"
+                      :class="node.sync_status === 'synced' ? 'online' : 'muted'"
+                      :title="node.sync_version || ''" x-text="syncLabel(node)"></span>
+                <details x-show="node.sync_status === 'error'" class="sync-error text-xs danger">
+                  <summary x-text="syncLabel(node)"></summary>
+                  <p class="sync-popover card wrap text-left" x-text="node.sync_error"></p>
+                </details>
+              </div>
             </div>
 
             <p class="muted wrap text-sm" x-show="node.tags" x-text="node.tags"></p>
@@ -144,6 +158,7 @@
             <div class="mt-auto">
               <p x-show="node.last_seen && node.online && node.metrics" class="muted mb-3 text-xs" x-text="'最后上报 ' + dateTime(node.last_seen)"></p>
               <div class="rule flex flex-wrap gap-2 pt-3">
+                <button class="button" type="button" :disabled="busy" @click="openServices(node)">节点服务</button>
                 <button class="button" type="button" :disabled="busy" @click="access(node)">接入</button>
                 <button class="button" type="button" :disabled="busy" @click="edit(node)">编辑</button>
                 <button class="button danger" type="button" :disabled="busy" @click="confirmRemoval(node)">删除</button>
@@ -155,7 +170,8 @@
     </div>
   </main>
 
-  <dialog x-ref="dialog" aria-labelledby="dialog-title" @cancel.prevent="close" @close="mode = ''; password = ''; setup = null">
+  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="mode === 'services' && 'services-dialog'"
+          @cancel.prevent="close" @close="mode = ''; password = ''; setup = null; clearServices()">
     <div class="flex items-center justify-between gap-3">
       <h2 id="dialog-title" class="text-xl font-semibold" x-text="dialogTitle"></h2>
       <button class="button" type="button" :disabled="busy" @click="close">关闭</button>
@@ -209,15 +225,103 @@
       <p class="wrap">删除 <strong x-text="target?.name"></strong> 后，该主机的 Agent 将断开连接。</p>
       <button class="button danger mt-4" type="button" :disabled="busy" @click="remove" x-text="busy ? '正在删除…' : '确认删除'"></button>
     </div>
+
+    <section x-show="mode === 'services'" class="mt-4" aria-label="节点入站服务">
+      <p class="muted wrap text-sm" x-text="serviceNode?.name"></p>
+
+      <div x-show="serviceView === 'list'" class="mt-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h3 class="font-semibold">入站服务</h3>
+          <button class="button primary" type="button" :disabled="busy" @click="editService()">新增入站</button>
+        </div>
+        <p x-show="!servicesLoaded && busy" class="muted mt-4" role="status">正在加载入站服务…</p>
+        <button x-show="!servicesLoaded && !busy" class="button mt-4" type="button" @click="openServices(serviceNode)">重新加载</button>
+        <p x-show="servicesLoaded && !inbounds.length" class="empty muted mt-4 p-4">该主机暂无入站服务。</p>
+        <ul x-show="inbounds.length" class="mt-4">
+          <template x-for="inbound in inbounds" :key="inbound.id">
+            <li class="rule flex flex-wrap items-center justify-between gap-3 py-3">
+              <div class="min-w-0">
+                <p class="wrap font-semibold" x-text="inbound.name"></p>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="mono muted" x-text="protocolLabel(inbound.protocol) + ' · ' + inbound.listen_port"></span>
+                  <span class="badge" :class="inbound.enabled ? 'online' : 'muted'" x-text="inbound.enabled ? '已启用' : '已停用'"></span>
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button class="button" type="button" :disabled="busy" @click="editService(inbound)">编辑</button>
+                <button class="button" type="button" :disabled="busy" @click="toggleService(inbound)" x-text="inbound.enabled ? '停用' : '启用'"></button>
+                <button class="button danger" type="button" :disabled="busy" @click="serviceToDelete = inbound; dialogError = ''; serviceView = 'delete'">删除</button>
+              </div>
+            </li>
+          </template>
+        </ul>
+      </div>
+
+      <form x-show="serviceView === 'edit'" @submit.prevent="saveService" class="rule mt-4 space-y-3 pt-4">
+        <h3 class="font-semibold" x-text="draft.id ? '编辑入站' : '新增入站'"></h3>
+        <fieldset :disabled="busy" class="space-y-3">
+          <label class="block">名称
+            <input x-ref="serviceName" x-model="draft.name" class="field" maxlength="120" required>
+          </label>
+          <div class="grid grid-cols-2 gap-3">
+            <label>协议
+              <select class="field" :value="draft.protocol" @change="changeProtocol($event.target.value)">
+                <option value="vless-reality">VLESS + Reality</option>
+                <option value="hy2">Hysteria2</option>
+                <option value="ss2022">SS-2022</option>
+                <option value="trojan">Trojan</option>
+              </select>
+            </label>
+            <label>监听端口
+              <input x-model.number="draft.listen_port" class="field mono" type="number" min="1" max="65535" step="1" required>
+            </label>
+          </div>
+          <div class="rule flex flex-wrap items-center justify-between gap-3 pt-3">
+            <label class="flex items-center gap-2"><input x-model="draft.enabled" type="checkbox">启用入站</label>
+            <button class="button" type="button" @click="generateService">一键生成密钥 / 配置</button>
+          </div>
+          <template x-for="field in protocolFields()" :key="field.key">
+            <label class="block">
+              <span x-text="field.label"></span>
+              <template x-if="field.type === 'pem'">
+                <textarea x-model="draft.config_json[field.key]" class="field mono" rows="4" spellcheck="false" :required="draft.enabled && field.required"></textarea>
+              </template>
+              <template x-if="field.type === 'port'">
+                <input x-model.number="draft.config_json[field.key]" class="field mono" type="number" min="1" max="65535" step="1" placeholder="443">
+              </template>
+              <template x-if="!field.type">
+                <input x-model="draft.config_json[field.key]" class="field mono" spellcheck="false" autocomplete="off" :required="draft.enabled && field.required" :placeholder="field.placeholder || ''">
+              </template>
+            </label>
+          </template>
+        </fieldset>
+        <div class="flex flex-wrap gap-2">
+          <button class="button primary" type="submit" :disabled="busy">保存入站</button>
+          <button class="button" type="button" :disabled="busy" @click="backToServices">返回</button>
+        </div>
+      </form>
+
+      <div x-show="serviceView === 'delete'" class="rule mt-4 pt-4">
+        <p class="wrap">删除 <strong x-text="serviceToDelete?.name"></strong> 后，Agent 应用新配置时将移除该入站。</p>
+        <div class="mt-4 flex flex-wrap gap-2">
+          <button class="button danger" type="button" :disabled="busy" @click="removeService">确认删除</button>
+          <button class="button" type="button" :disabled="busy" @click="backToServices">返回</button>
+        </div>
+      </div>
+    </section>
   </dialog>
   <noscript><p class="shell">请启用 JavaScript 以使用探针面板。</p></noscript>
 
   <script>
+    const emptyInbound = () => ({ name: '', protocol: 'vless-reality', listen_port: 443, enabled: true, config_json: {} });
+
     document.addEventListener('alpine:init', () => {
       Alpine.data('dashboard', () => ({
         nodes: [], ready: false, auth: false, busy: false, mode: '', password: '',
         pageError: '', dialogError: '', updatedAt: '', copyStatus: '', poll: null,
         target: null, setup: null, form: {}, generation: 0, refreshing: false,
+        serviceNode: null, inbounds: [], servicesLoaded: false, serviceView: 'list',
+        draft: emptyInbound(), serviceToDelete: null,
 
         init() {
           this.refresh();
@@ -226,7 +330,7 @@
         destroy() { clearInterval(this.poll); },
         get onlineCount() { return this.nodes.filter(node => node.online).length; },
         get dialogTitle() {
-          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', remove: '删除主机' }[this.mode] || '';
+          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', remove: '删除主机', services: '节点服务' }[this.mode] || '';
         },
         get setupCommand() {
           return this.setup ? './agent --server ' + location.origin + ' --token ' + this.setup.token : '';
@@ -275,6 +379,7 @@
           this.updatedAt = '';
           this.pageError = '';
           this.setup = null;
+          this.clearServices();
           if (this.mode !== 'login') this.show('login');
         },
         show(mode) {
@@ -355,6 +460,124 @@
             await this.refresh(true);
           }, '删除失败，请重试。');
         },
+        openServices(node) {
+          this.clearServices();
+          this.serviceNode = node;
+          this.show('services');
+          return this.action(async () => {
+            const inbounds = await this.request('/api/nodes/' + node.id + '/inbounds');
+            if (this.mode === 'services') {
+              this.inbounds = inbounds;
+              this.servicesLoaded = true;
+            }
+          }, '无法加载入站服务。');
+        },
+        clearServices() {
+          this.serviceNode = null;
+          this.inbounds = [];
+          this.servicesLoaded = false;
+          this.backToServices();
+        },
+        backToServices() {
+          this.serviceView = 'list';
+          this.draft = emptyInbound();
+          this.serviceToDelete = null;
+          this.dialogError = '';
+        },
+        editService(inbound = null) {
+          this.draft = inbound ? { ...inbound, config_json: { ...inbound.config_json } } : emptyInbound();
+          this.dialogError = '';
+          this.serviceView = 'edit';
+          this.$nextTick(() => this.$refs.serviceName.focus());
+        },
+        changeProtocol(protocol) {
+          this.draft.protocol = protocol;
+          this.draft.config_json = {};
+          this.dialogError = '';
+        },
+        generateService() {
+          return this.action(async () => {
+            const { protocol, config_json } = this.draft;
+            const node = this.serviceNode;
+            let serverName = config_json.server_name || '';
+            if (!serverName && (protocol === 'hy2' || protocol === 'trojan')) {
+              const host = node.override_host?.replace(/^\[(.*)\]$/, '$1');
+              serverName = (/^[a-z\d.-]+$/i.test(host || '') || /^[a-f\d:.]*:[a-f\d:.]*$/i.test(host || '') ? host : '')
+                || node.public_ipv4 || node.public_ipv6 || '';
+            }
+            const result = await this.request('/api/tools/keygen', 'POST', { protocol, server_name: serverName });
+            if (this.mode === 'services') this.draft.config_json = result.config_json;
+          }, '无法生成协议配置。');
+        },
+        servicePayload(inbound) {
+          const { name, protocol, listen_port, enabled, config_json } = inbound;
+          const config = Object.fromEntries(Object.entries(config_json).filter(([, value]) => value !== '' && value != null));
+          return { name, protocol, listen_port, enabled, config_json: config };
+        },
+        saveService() {
+          return this.action(async () => {
+            const { id } = this.draft;
+            const path = id ? '/api/inbounds/' + id : '/api/nodes/' + this.serviceNode.id + '/inbounds';
+            const saved = await this.request(path, id ? 'PUT' : 'POST', this.servicePayload(this.draft));
+            if (this.mode === 'services') {
+              this.updateServices(saved);
+              this.servicesLoaded = true;
+              this.backToServices();
+            }
+            await this.refresh(true);
+          }, '无法保存入站服务。');
+        },
+        toggleService(inbound) {
+          return this.action(async () => {
+            const fields = this.servicePayload({ ...inbound, enabled: !inbound.enabled });
+            const saved = await this.request('/api/inbounds/' + inbound.id, 'PUT', fields);
+            if (this.mode === 'services') this.updateServices(saved);
+            await this.refresh(true);
+          }, '无法切换入站状态。');
+        },
+        removeService() {
+          return this.action(async () => {
+            const id = this.serviceToDelete.id;
+            await this.request('/api/inbounds/' + id, 'DELETE');
+            if (this.mode === 'services') {
+              this.inbounds = this.inbounds.filter(inbound => inbound.id !== id);
+              this.backToServices();
+            }
+            await this.refresh(true);
+          }, '无法删除入站服务。');
+        },
+        updateServices(saved) {
+          this.inbounds = [...this.inbounds.filter(inbound => inbound.id !== saved.id), saved]
+            .sort((a, b) => a.listen_port - b.listen_port);
+        },
+        protocolLabel(protocol) {
+          return { 'vless-reality': 'VLESS + Reality', hy2: 'Hysteria2', ss2022: 'SS-2022', trojan: 'Trojan' }[protocol] || protocol;
+        },
+        protocolFields() {
+          if (this.draft.protocol === 'vless-reality') return [
+            { key: 'server_name', label: 'Reality SNI', placeholder: 'www.microsoft.com', required: true },
+            { key: 'handshake_server', label: '握手目标（默认与 SNI 相同）' },
+            { key: 'handshake_port', label: '握手端口', type: 'port' },
+            { key: 'uuid', label: 'UUID', required: true },
+            { key: 'flow', label: 'Flow', placeholder: 'xtls-rprx-vision' },
+            { key: 'private_key', label: 'Reality 私钥', required: true },
+            { key: 'public_key', label: 'Reality 公钥（供客户端使用）' },
+            { key: 'short_id', label: 'Short ID', required: true },
+          ];
+          if (this.draft.protocol === 'ss2022') return [
+            { key: 'method', label: '加密方式', placeholder: '2022-blake3-aes-128-gcm', required: true },
+            { key: 'password', label: 'Base64 密钥', required: true },
+          ];
+          return [
+            { key: 'server_name', label: 'TLS 证书名称' },
+            { key: 'password', label: '密码', required: true },
+            { key: 'certificate', label: 'TLS 证书（PEM）', type: 'pem', required: true },
+            { key: 'key', label: 'TLS 私钥（PEM）', type: 'pem', required: true },
+          ];
+        },
+        syncLabel(node) {
+          return { synced: '配置已同步', error: '配置同步失败' }[node.sync_status] || '配置待同步';
+        },
         async copyCommand() {
           try {
             await navigator.clipboard.writeText(this.setupCommand);
@@ -370,8 +593,11 @@
             'not found': '主机已删除或不存在。',
             'node name is required': '请输入主机名称。',
             'role must be line, landing, or both': '请选择有效角色。',
+            'inbound name is required': '请输入入站名称。',
+            'listen_port must be between 1 and 65535': '监听端口必须在 1–65535 之间。',
+            'listen_port already in use on this node': '该主机已有入站使用此端口。',
           };
-          return messages[error.message] || '请求失败（' + error.status + '）。';
+          return messages[error.message] || error.message;
         },
         roleLabel(role) { return { line: '线路', landing: '落地', both: '双角色' }[role] || role; },
         address(node) { return node.override_host || [node.public_ipv4, node.public_ipv6].filter(Boolean).join(' · '); },

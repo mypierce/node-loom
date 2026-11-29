@@ -47,6 +47,11 @@ func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 	mux.HandleFunc("PUT /api/nodes/{id}", s.requireLogin(s.updateNode))
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.requireLogin(s.deleteNode))
 	mux.HandleFunc("GET /api/nodes/metrics", s.requireLogin(s.metrics))
+	mux.HandleFunc("GET /api/nodes/{id}/inbounds", s.requireLogin(s.listInbounds))
+	mux.HandleFunc("POST /api/nodes/{id}/inbounds", s.requireLogin(s.createInbound))
+	mux.HandleFunc("PUT /api/inbounds/{id}", s.requireLogin(s.updateInbound))
+	mux.HandleFunc("DELETE /api/inbounds/{id}", s.requireLogin(s.deleteInbound))
+	mux.HandleFunc("POST /api/tools/keygen", s.requireLogin(s.keygen))
 
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +97,11 @@ func handleDBError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
-	case errors.Is(err, db.ErrNodeName), errors.Is(err, db.ErrNodeRole):
+	case errors.Is(err, db.ErrPortConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, db.ErrNodeName), errors.Is(err, db.ErrNodeRole),
+		errors.Is(err, db.ErrInboundName), errors.Is(err, db.ErrInboundProtocol),
+		errors.Is(err, db.ErrInboundPort), errors.Is(err, db.ErrInboundConfig):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		slog.Error("database request failed", "error", err)

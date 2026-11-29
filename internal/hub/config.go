@@ -1,0 +1,139 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"pulse-relay/internal/proto"
+)
+
+const (
+	SyncPending              = "pending"
+	SyncSynced               = "synced"
+	SyncError                = "error"
+	maxUnacknowledgedConfigs = 64
+)
+
+type configDelivery struct {
+	version  string
+	revision uint64
+}
+
+func (state *nodeState) queueConfig() {
+	state.configRevision++
+	state.syncStatus, state.syncVersion, state.syncError = SyncPending, "", ""
+	select {
+	case state.configChanges <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Hub) ConfigChanged(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if state, ok := h.nodes[id]; ok && !h.closed {
+		state.queueConfig()
+		h.nodes[id] = state
+	}
+}
+
+// PushConfigs is the connection's sole WebSocket data writer. The buffered wakeup
+// coalesces changes while compilation or a write is in progress.
+func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, changes <-chan struct{},
+	compile func(context.Context) (json.RawMessage, error)) {
+	var handledRevision uint64
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changes:
+		}
+		h.mu.RLock()
+		state := h.nodes[id]
+		h.mu.RUnlock()
+		if state.conn != conn {
+			return
+		}
+		if state.configRevision == handledRevision {
+			continue
+		}
+		if len(state.configAcks) >= maxUnacknowledgedConfigs {
+			conn.Close()
+			return
+		}
+		compileCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		config, err := compile(compileCtx)
+		cancel()
+		var version string
+		if err == nil {
+			version = proto.ConfigVersion(config)
+		}
+		if !h.recordConfig(id, conn, state.configRevision, version, err) {
+			continue
+		}
+		handledRevision = state.configRevision
+		if err != nil {
+			continue
+		}
+		message := proto.Message[proto.ApplyConfig]{Type: proto.TypeApplyConfig,
+			Data: proto.ApplyConfig{Version: version, SingboxConfig: config}}
+		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			conn.Close()
+			return
+		}
+		if err := conn.WriteJSON(message); err != nil {
+			conn.Close()
+			return
+		}
+	}
+}
+
+func (h *Hub) recordConfig(id string, conn *websocket.Conn, revision uint64, version string, err error) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state := h.nodes[id]
+	if state.conn != conn || state.configRevision != revision {
+		return false
+	}
+	state.syncStatus, state.syncVersion, state.syncError = SyncPending, version, ""
+	if err != nil {
+		state.syncStatus, state.syncError = SyncError, err.Error()
+	} else {
+		state.configAcks = append(state.configAcks, configDelivery{version: version, revision: revision})
+	}
+	h.nodes[id] = state
+	return true
+}
+
+func (h *Hub) AckConfig(id string, conn *websocket.Conn, ack proto.ApplyAck) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state := h.nodes[id]
+	if state.conn != conn {
+		return false
+	}
+	state.lastSeen = time.Now().UTC()
+	// The agent applies configs in delivery order. A repeated digest can refer
+	// to an earlier delivery, so use the first matching delivery's revision.
+	index := slices.IndexFunc(state.configAcks, func(delivery configDelivery) bool { return delivery.version == ack.Version })
+	if index >= 0 {
+		delivery := state.configAcks[index]
+		state.configAcks = slices.Delete(state.configAcks, 0, index+1)
+		if delivery.revision == state.configRevision {
+			if ack.Success {
+				state.syncStatus, state.syncError = SyncSynced, ""
+			} else {
+				state.syncStatus, state.syncError = SyncError, ack.Error
+				if state.syncError == "" {
+					state.syncError = "agent could not apply the config"
+				}
+			}
+		}
+	}
+	h.nodes[id] = state
+	return true
+}

@@ -194,6 +194,7 @@ func TestAgentWebSocketLifecycle(t *testing.T) {
 	conn := dial(node.Token, 101)
 	registration := proto.Register{Hostname: "kr-seoul", OS: "linux", Arch: "arm64", IPv4: "193.0.0.2"}
 	sendWS(t, conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: registration})
+	readApply(t, conn)
 	waitFor(t, func() bool {
 		got := snapshot()
 		return got.Online && got.LastSeen != nil && got.PublicIPv4 == registration.IPv4 &&
@@ -239,6 +240,7 @@ func TestAgentWebSocketLifecycle(t *testing.T) {
 
 	conn = dial(node.Token, 101)
 	sendWS(t, conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: registration})
+	readApply(t, conn)
 	waitFor(t, func() bool { return snapshot().Online })
 	doRequest(t, panel, "DELETE", path, "", session, 204).Body.Close()
 	expectClosed(t, conn, websocket.CloseAbnormalClosure)

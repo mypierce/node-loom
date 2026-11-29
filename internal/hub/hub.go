@@ -14,19 +14,28 @@ import (
 )
 
 type Snapshot struct {
-	Online   bool            `json:"online"`
-	LastSeen *time.Time      `json:"last_seen"`
-	Agent    *proto.Register `json:"agent,omitempty"`
-	Metrics  *proto.Metrics  `json:"metrics,omitempty"`
-	Traffic  *db.Traffic     `json:"traffic,omitempty"`
+	Online      bool            `json:"online"`
+	LastSeen    *time.Time      `json:"last_seen"`
+	Agent       *proto.Register `json:"agent,omitempty"`
+	Metrics     *proto.Metrics  `json:"metrics,omitempty"`
+	Traffic     *db.Traffic     `json:"traffic,omitempty"`
+	SyncStatus  string          `json:"sync_status"`
+	SyncVersion string          `json:"sync_version"`
+	SyncError   string          `json:"sync_error"`
 }
 
 type nodeState struct {
-	conn     *websocket.Conn
-	lastSeen time.Time
-	agent    *proto.Register
-	metrics  *proto.Metrics
-	traffic  *db.Traffic
+	conn           *websocket.Conn
+	lastSeen       time.Time
+	agent          *proto.Register
+	metrics        *proto.Metrics
+	traffic        *db.Traffic
+	configChanges  chan struct{}
+	configRevision uint64
+	configAcks     []configDelivery
+	syncStatus     string
+	syncVersion    string
+	syncError      string
 }
 
 type Hub struct {
@@ -45,11 +54,11 @@ func New(totals map[string]db.Traffic) *Hub {
 	return h
 }
 
-func (h *Hub) Attach(id string, conn *websocket.Conn, registration proto.Register) bool {
+func (h *Hub) Attach(id string, conn *websocket.Conn, registration proto.Register) <-chan struct{} {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return false
+		return nil
 	}
 	state := h.nodes[id]
 	previous := state.conn
@@ -57,12 +66,15 @@ func (h *Hub) Attach(id string, conn *websocket.Conn, registration proto.Registe
 	state.agent = &registration
 	state.metrics = nil
 	state.lastSeen = time.Now().UTC()
+	state.configChanges = make(chan struct{}, 1)
+	state.configAcks = nil
+	state.queueConfig()
 	h.nodes[id] = state
 	h.mu.Unlock()
 	if previous != nil {
 		previous.Close()
 	}
-	return true
+	return state.configChanges
 }
 
 func (h *Hub) Report(id string, conn *websocket.Conn, metrics proto.Metrics) bool {
@@ -92,6 +104,8 @@ func (h *Hub) Detach(id string, conn *websocket.Conn) {
 	defer h.mu.Unlock()
 	if state, ok := h.nodes[id]; ok && state.conn == conn {
 		state.conn = nil
+		state.configChanges = nil
+		state.configAcks = nil
 		h.nodes[id] = state
 	}
 }
@@ -115,6 +129,8 @@ func (h *Hub) Close() {
 		if state.conn != nil {
 			connections = append(connections, state.conn)
 			state.conn = nil
+			state.configChanges = nil
+			state.configAcks = nil
 			h.nodes[id] = state
 		}
 	}
@@ -130,7 +146,11 @@ func (h *Hub) Snapshots() map[string]Snapshot {
 	now := time.Now()
 	result := make(map[string]Snapshot, len(h.nodes))
 	for id, state := range h.nodes {
-		snapshot := Snapshot{Online: state.conn != nil && now.Sub(state.lastSeen) < proto.AgentTimeout}
+		snapshot := Snapshot{Online: state.conn != nil && now.Sub(state.lastSeen) < proto.AgentTimeout,
+			SyncStatus: state.syncStatus, SyncVersion: state.syncVersion, SyncError: state.syncError}
+		if snapshot.SyncStatus == "" {
+			snapshot.SyncStatus = SyncPending
+		}
 		if !state.lastSeen.IsZero() {
 			snapshot.LastSeen = &state.lastSeen
 		}

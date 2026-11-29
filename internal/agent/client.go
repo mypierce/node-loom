@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,7 +26,7 @@ const (
 	maxBackoff     = 30 * time.Second
 )
 
-func Run(ctx context.Context, server, token, name string) error {
+func Run(ctx context.Context, server, token, name string, options SupervisorOptions) error {
 	endpoint, panel, err := agentEndpoint(server)
 	if err != nil {
 		return err
@@ -40,11 +41,20 @@ func Run(ctx context.Context, server, token, name string) error {
 			name = "pulserelay-agent"
 		}
 	}
+	supervisor, err := NewSupervisor(options)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := supervisor.Close(); err != nil {
+			slog.Error("close sing-box supervisor", "error", err)
+		}
+	}()
 
 	backoff := initialBackoff
 	var samples collector
 	for ctx.Err() == nil {
-		healthy, err := connect(ctx, endpoint, panel, token, name, &samples)
+		healthy, err := connect(ctx, endpoint, panel, token, name, &samples, supervisor)
 		if ctx.Err() != nil {
 			break
 		}
@@ -98,7 +108,7 @@ func agentEndpoint(server string) (string, string, error) {
 	return endpoint.String(), net.JoinHostPort(endpoint.Hostname(), port), nil
 }
 
-func connect(ctx context.Context, endpoint, panel, token, name string, samples *collector) (bool, error) {
+func connect(ctx context.Context, endpoint, panel, token, name string, samples *collector, supervisor *Supervisor) (bool, error) {
 	headers := http.Header{"Authorization": {"Bearer " + token}}
 	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 5 * time.Second}
 	conn, response, err := dialer.DialContext(ctx, endpoint, headers)
@@ -112,7 +122,6 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	conn.SetReadLimit(64 << 10)
 
 	ipv4, ipv6 := publicAddresses()
 	registration := proto.Register{Hostname: name, OS: runtime.GOOS, Arch: runtime.GOARCH, IPv4: ipv4, IPv6: ipv6}
@@ -120,14 +129,18 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 		return false, err
 	}
 	slog.Info("agent connected", "server", endpoint, "name", name)
+	readCtx, cancelRead := context.WithCancel(ctx)
 	readErr := make(chan error, 1)
+	acks := make(chan proto.ApplyAck)
+	readDone := make(chan struct{})
 	go func() {
-		for {
-			if _, _, err := conn.NextReader(); err != nil {
-				readErr <- err
-				return
-			}
-		}
+		defer close(readDone)
+		readErr <- readConfigs(readCtx, conn, supervisor, acks)
+	}()
+	defer func() {
+		cancelRead()
+		conn.Close()
+		<-readDone
 	}()
 
 	connectedAt := time.Now()
@@ -139,6 +152,10 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 			return false, ctx.Err()
 		case err := <-readErr:
 			return time.Since(connectedAt) >= proto.AgentTimeout, err
+		case ack := <-acks:
+			if err := writeMessage(conn, proto.Message[proto.ApplyAck]{Type: proto.TypeApplyAck, Data: ack}); err != nil {
+				return time.Since(connectedAt) >= proto.AgentTimeout, err
+			}
 		case <-ticker.C:
 			sampleCtx, cancel := context.WithTimeout(ctx, proto.MetricsInterval)
 			metrics, err := samples.collect(sampleCtx, panel)
@@ -152,6 +169,35 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 			}
 		}
 	}
+}
+
+func readConfigs(ctx context.Context, conn *websocket.Conn, supervisor *Supervisor, acks chan<- proto.ApplyAck) error {
+	for ctx.Err() == nil {
+		var message proto.Message[json.RawMessage]
+		if err := conn.ReadJSON(&message); err != nil {
+			return err
+		}
+		if message.Type != proto.TypeApplyConfig {
+			continue
+		}
+		var config proto.ApplyConfig
+		if err := json.Unmarshal(message.Data, &config); err != nil {
+			return fmt.Errorf("decode apply_config: %w", err)
+		}
+		if config.Version == "" {
+			return errors.New("apply_config requires a version")
+		}
+		ack := proto.ApplyAck{Version: config.Version, Success: true}
+		if err := supervisor.Apply(ctx, config); err != nil {
+			ack.Success, ack.Error = false, err.Error()
+		}
+		select {
+		case acks <- ack:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return ctx.Err()
 }
 
 func writeMessage[T any](conn *websocket.Conn, message proto.Message[T]) error {

@@ -86,7 +86,11 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 	snapshots := s.hub.Snapshots()
 	result := make([]nodeMetrics, 0, len(nodes))
 	for _, node := range nodes {
-		result = append(result, nodeMetrics{Node: node, Snapshot: snapshots[node.ID]})
+		snapshot, ok := snapshots[node.ID]
+		if !ok {
+			snapshot.SyncStatus = hub.SyncPending
+		}
+		result = append(result, nodeMetrics{Node: node, Snapshot: snapshot})
 	}
 	writeJSON(w, http.StatusOK, result)
 }
