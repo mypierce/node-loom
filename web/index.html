@@ -33,6 +33,7 @@
     .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.9rem; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
     .button:hover { background: var(--hover); }
     .button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 650; }
+    .button[aria-pressed="true"] { background: var(--hover); color: var(--accent); border-color: var(--accent); }
     .button.primary:hover { filter: brightness(.92); }
     .button.danger { color: var(--alert); }
     .button:disabled { opacity: .55; cursor: wait; }
@@ -54,6 +55,7 @@
     .sync-error summary { cursor: pointer; }
     .sync-popover { position: absolute; z-index: 2; inset-inline-end: 0; top: calc(100% + .5rem); width: min(20rem, calc(100vw - 3.5rem)); max-height: 14rem; overflow: auto; padding: .75rem; white-space: pre-wrap; box-shadow: 0 8px 24px #0008; }
     .services-dialog { width: min(43rem, calc(100% - 2rem)); }
+    .route-path { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .75rem; }
     .field.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .85rem; }
   </style>
 </head>
@@ -72,18 +74,23 @@
   </header>
 
   <main class="shell py-8 sm:py-11">
+    <nav x-cloak x-show="auth" class="mb-6 flex flex-wrap gap-2" aria-label="面板视图">
+      <button type="button" class="button" :aria-pressed="view === 'nodes'" @click="switchView('nodes')">探针总览</button>
+      <button type="button" class="button" :aria-pressed="view === 'routes'" @click="switchView('routes')">链路编排</button>
+    </nav>
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 class="headline">探针总览</h1>
+        <h1 class="headline" x-text="view === 'routes' ? '链路编排' : '探针总览'">探针总览</h1>
         <p class="muted mt-2" x-cloak x-show="auth">每 2 秒刷新<span x-show="updatedAt" x-text="updatedAt ? ' · 更新于 ' + updatedAt : ''"></span></p>
       </div>
-      <button x-cloak x-show="auth" class="button primary" type="button" @click="edit()">新增主机</button>
+      <button x-cloak x-show="auth && view === 'nodes'" class="button primary" type="button" @click="edit()">新增主机</button>
+      <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || !nodes.length" @click="editRoute()">新增链路</button>
     </div>
 
     <p class="muted mt-8" x-show="!ready" role="status">正在连接面板…</p>
     <p x-cloak x-show="pageError" x-text="pageError" class="danger mt-5" role="alert"></p>
 
-    <div x-cloak x-show="auth">
+    <div x-cloak x-show="auth && view === 'nodes'">
       <dl class="summary mt-7 grid grid-cols-3">
         <div class="py-3.5"><dt class="muted text-sm">全部主机</dt><dd class="mono mt-1 text-2xl" x-text="nodes.length"></dd></div>
         <div class="px-4 py-3.5 sm:px-6"><dt class="muted text-sm">在线</dt><dd class="mono online mt-1 text-2xl" x-text="onlineCount"></dd></div>
@@ -141,10 +148,10 @@
                 <div><dt class="muted">运行时长</dt><dd class="reading" x-text="uptime(node.metrics?.uptime_sec)"></dd></div>
               </dl>
               <div class="mt-3 flex flex-wrap gap-2 text-xs">
-                <template x-for="[target, latency] in Object.entries(node.metrics?.pings || {})" :key="target">
-                  <span class="badge muted"><span x-text="target === 'panel' ? '面板延迟' : target"></span> <span class="reading" x-text="latency.toFixed(1) + ' ms'"></span></span>
-                </template>
-                <span class="muted" x-show="node.metrics && !Object.keys(node.metrics.pings || {}).length">暂无延迟读数</span>
+                <span x-show="node.metrics?.pings?.panel != null" class="badge muted">
+                  面板延迟 <span class="reading" x-text="node.metrics?.pings?.panel?.toFixed(1) + ' ms'"></span>
+                </span>
+                <span class="muted" x-show="node.metrics && node.metrics.pings?.panel == null">暂无面板延迟</span>
               </div>
             </div>
 
@@ -168,10 +175,51 @@
         </template>
       </section>
     </div>
+    <section x-cloak x-show="auth && view === 'routes'" class="mt-7" aria-label="已编排链路">
+      <p x-show="!routesLoaded && !pageError" class="muted" role="status">正在加载链路…</p>
+      <p x-show="routesLoaded && !routes.length" class="empty px-4 py-12 text-center muted"
+         x-text="nodes.length ? '尚未创建链路。' : '请先在探针总览添加主机。'"></p>
+      <ul class="grid gap-3">
+        <template x-for="route in routes" :key="route.id">
+          <li class="card grid items-center gap-4 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_10rem_auto]">
+            <div class="min-w-0">
+              <h2 class="wrap text-lg font-semibold" x-text="route.name"></h2>
+              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                <span class="badge muted" x-text="routeModes[route.mode]"></span>
+                <span class="badge" :class="route.enabled ? 'online' : 'muted'" x-text="route.enabled ? '已启用' : '已停用'"></span>
+              </div>
+            </div>
+            <div class="route-path">
+              <div class="min-w-0">
+                <p class="muted text-xs">入口</p>
+                <p class="wrap font-semibold" x-text="endpointLabel(route.entry_node_id, route.entry_port)"></p>
+                <p class="mono muted wrap text-xs" x-text="endpointAddress(route.entry_node_id, route.entry_port)"></p>
+              </div>
+              <span class="muted" aria-hidden="true">→</span>
+              <div class="min-w-0">
+                <p class="muted text-xs" x-text="route.mode === 'direct' ? '出口' : '落地'"></p>
+                <p class="wrap font-semibold" x-text="route.mode === 'direct' ? '直接出网' : endpointLabel(route.landing_node_id, route.landing_port)"></p>
+                <p class="mono muted wrap text-xs" x-show="route.mode !== 'direct'" x-text="endpointAddress(route.landing_node_id, route.landing_port)"></p>
+              </div>
+            </div>
+            <dl x-show="route.mode !== 'direct'">
+              <dt class="muted text-xs" x-text="'线路到落地 · ' + (route.landing_protocol === 'hy2' ? 'QUIC' : 'TCP')"></dt>
+              <dd class="reading" x-text="routeLatency(route)"
+                  :class="routeLatency(route).endsWith(' ms') ? 'online' : 'muted'"></dd>
+            </dl>
+            <div class="flex flex-wrap gap-2 lg:col-start-4">
+              <button class="button" type="button" :disabled="busy" @click="editRoute(route)">编辑</button>
+              <button class="button" type="button" :disabled="busy" @click="toggleRoute(route)" x-text="route.enabled ? '停用' : '启用'"></button>
+              <button class="button danger" type="button" :disabled="busy" @click="routeToDelete = route; show('route-remove')">删除</button>
+            </div>
+          </li>
+        </template>
+      </ul>
+    </section>
   </main>
 
-  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="mode === 'services' && 'services-dialog'"
-          @cancel.prevent="close" @close="mode = ''; password = ''; setup = null; clearServices()">
+  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit'].includes(mode) && 'services-dialog'"
+          @cancel.prevent="close" @close="mode = ''; password = ''; setup = null; clearServices(); clearRouteDraft()">
     <div class="flex items-center justify-between gap-3">
       <h2 id="dialog-title" class="text-xl font-semibold" x-text="dialogTitle"></h2>
       <button class="button" type="button" :disabled="busy" @click="close">关闭</button>
@@ -222,7 +270,7 @@
     </div>
 
     <div x-show="mode === 'remove'" class="mt-5">
-      <p class="wrap">删除 <strong x-text="target?.name"></strong> 后，该主机的 Agent 将断开连接。</p>
+      <p class="wrap">删除 <strong x-text="target?.name"></strong> 后，该主机的 Agent 将断开连接，关联链路也会被删除。</p>
       <button class="button danger mt-4" type="button" :disabled="busy" @click="remove" x-text="busy ? '正在删除…' : '确认删除'"></button>
     </div>
 
@@ -302,18 +350,84 @@
       </form>
 
       <div x-show="serviceView === 'delete'" class="rule mt-4 pt-4">
-        <p class="wrap">删除 <strong x-text="serviceToDelete?.name"></strong> 后，Agent 应用新配置时将移除该入站。</p>
+        <p class="wrap">删除 <strong x-text="serviceToDelete?.name"></strong> 后，关联链路也会被删除，Agent 将应用更新后的配置。</p>
         <div class="mt-4 flex flex-wrap gap-2">
           <button class="button danger" type="button" :disabled="busy" @click="removeService">确认删除</button>
           <button class="button" type="button" :disabled="busy" @click="backToServices">返回</button>
         </div>
       </div>
     </section>
+
+    <form x-show="mode === 'route-edit'" @submit.prevent="saveRoute" class="mt-5 space-y-4">
+      <fieldset :disabled="busy" class="space-y-4">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label>链路名称
+            <input x-ref="routeName" x-model="routeDraft.name" class="field" maxlength="120" required>
+          </label>
+          <label>模式
+            <select class="field" x-model="routeDraft.mode" @change="changeRouteMode($event.target.value)">
+              <template x-for="[value, label] in Object.entries(routeModes)" :key="value">
+                <option :value="value" x-text="label"></option>
+              </template>
+            </select>
+          </label>
+        </div>
+        <fieldset class="rule grid gap-3 pt-3 sm:grid-cols-2">
+          <legend class="pr-2 font-semibold">入口</legend>
+          <label>主机
+            <select class="field" x-model="routeDraft.entry_node_id" @change="changeRouteNode('entry', $event.target.value)" required>
+              <option value="">选择入口主机</option>
+              <template x-for="node in nodes" :key="node.id"><option :value="node.id" x-text="node.name"></option></template>
+            </select>
+          </label>
+          <label x-show="routeDraft.mode === 'relay_realm'">转发监听端口
+            <input class="field mono" type="number" min="1" max="65535" step="1" x-model.number="routeDraft.entry_listen_port"
+                   :required="routeDraft.mode === 'relay_realm'" :disabled="routeDraft.mode !== 'relay_realm'">
+          </label>
+          <label x-show="routeDraft.mode !== 'relay_realm'">入站
+            <select class="field" x-model="routeDraft.entry_inbound_id" :disabled="routeDraft.mode === 'relay_realm'" :required="routeDraft.mode !== 'relay_realm'">
+              <option value="">选择入口入站</option>
+              <template x-for="inbound in routeInbounds.entry" :key="inbound.id">
+                <option :value="inbound.id" x-text="inboundLabel(inbound)"></option>
+              </template>
+            </select>
+          </label>
+        </fieldset>
+        <fieldset x-show="routeDraft.mode !== 'direct'" :disabled="routeDraft.mode === 'direct'" class="rule grid gap-3 pt-3 sm:grid-cols-2">
+          <legend class="pr-2 font-semibold">落地</legend>
+          <label>主机
+            <select class="field" x-model="routeDraft.landing_node_id" @change="changeRouteNode('landing', $event.target.value)"
+                    :required="routeDraft.mode !== 'direct'">
+              <option value="">选择落地主机</option>
+              <template x-for="node in nodes" :key="node.id"><option :value="node.id" x-text="node.name"></option></template>
+            </select>
+          </label>
+          <label>入站
+            <select class="field" x-model="routeDraft.landing_inbound_id" :required="routeDraft.mode !== 'direct'">
+              <option value="">选择落地入站</option>
+              <template x-for="inbound in routeInbounds.landing" :key="inbound.id">
+                <option :value="inbound.id" x-text="inboundLabel(inbound)"></option>
+              </template>
+            </select>
+          </label>
+        </fieldset>
+        <label class="flex items-center gap-2"><input x-model="routeDraft.enabled" type="checkbox">启用链路</label>
+      </fieldset>
+      <button class="button primary" type="submit" :disabled="busy">保存链路</button>
+    </form>
+
+    <div x-show="mode === 'route-remove'" class="mt-5">
+      <p class="wrap">确认删除链路 <strong x-text="routeToDelete?.name"></strong>？</p>
+      <button class="button danger mt-4" type="button" :disabled="busy" @click="removeRoute">确认删除</button>
+    </div>
   </dialog>
   <noscript><p class="shell">请启用 JavaScript 以使用探针面板。</p></noscript>
 
   <script>
     const emptyInbound = () => ({ name: '', protocol: 'vless-reality', listen_port: 443, enabled: true, config_json: {} });
+
+    const emptyRoute = () => ({ name: '', mode: 'direct', entry_node_id: '', entry_listen_port: '',
+      entry_inbound_id: '', landing_node_id: '', landing_inbound_id: '', enabled: true, sort_order: 0 });
 
     document.addEventListener('alpine:init', () => {
       Alpine.data('dashboard', () => ({
@@ -322,6 +436,9 @@
         target: null, setup: null, form: {}, generation: 0, refreshing: false,
         serviceNode: null, inbounds: [], servicesLoaded: false, serviceView: 'list',
         draft: emptyInbound(), serviceToDelete: null,
+        view: 'nodes', routes: [], routesLoaded: false, routeDraft: emptyRoute(), routeToDelete: null,
+        routeInbounds: { entry: [], landing: [] },
+        routeModes: { direct: '直连', relay_realm: 'Realm 透明中转', relay_singbox: 'sing-box 链式中转', client_chain: '客户端链式' },
 
         init() {
           this.refresh();
@@ -330,7 +447,7 @@
         destroy() { clearInterval(this.poll); },
         get onlineCount() { return this.nodes.filter(node => node.online).length; },
         get dialogTitle() {
-          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', remove: '删除主机', services: '节点服务' }[this.mode] || '';
+          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路', 'route-remove': '删除链路' }[this.mode] || '';
         },
         get setupCommand() {
           return this.setup ? './agent --server ' + location.origin + ' --token ' + this.setup.token : '';
@@ -353,16 +470,23 @@
           const generation = ++this.generation;
           this.refreshing = true;
           try {
-            const nodes = await this.request('/api/nodes/metrics');
+            const [nodes, routes] = await Promise.all([
+              this.request('/api/nodes/metrics'),
+              this.view === 'routes' ? this.request('/api/routes') : null,
+            ]);
             if (generation !== this.generation) return;
             this.nodes = nodes;
+            if (routes) {
+              this.routes = routes;
+              this.routesLoaded = true;
+            }
             this.auth = true;
             this.pageError = '';
             this.updatedAt = new Date().toLocaleTimeString();
           } catch (error) {
             if (generation !== this.generation) return;
             if (error.status === 401) this.requireLogin();
-            else this.pageError = '无法刷新探针数据，正在重试。';
+            else this.pageError = this.view === 'routes' ? '无法刷新链路数据，正在重试。' : '无法刷新探针数据，正在重试。';
           } finally {
             if (generation === this.generation) {
               this.ready = true;
@@ -376,6 +500,10 @@
           this.ready = true;
           this.auth = false;
           this.nodes = [];
+          this.routes = [];
+          this.routesLoaded = false;
+          this.view = 'nodes';
+          this.clearRouteDraft();
           this.updatedAt = '';
           this.pageError = '';
           this.setup = null;
@@ -389,6 +517,7 @@
           this.$nextTick(() => {
             if (this.mode === 'login') this.$refs.password.focus();
             if (this.mode === 'edit') this.$refs.name.focus();
+            if (this.mode === 'route-edit') this.$refs.routeName.focus();
           });
         },
         close() {
@@ -403,7 +532,7 @@
           } catch (error) {
             if (error.status === 401 && this.mode !== 'login') this.requireLogin();
             else if (this.$refs.dialog.open) this.dialogError = error.status ? this.errorText(error) : fallback;
-            else this.pageError = fallback;
+            else this.pageError = error.status ? this.errorText(error) : fallback;
           } finally {
             this.busy = false;
           }
@@ -550,6 +679,104 @@
           this.inbounds = [...this.inbounds.filter(inbound => inbound.id !== saved.id), saved]
             .sort((a, b) => a.listen_port - b.listen_port);
         },
+        switchView(view) {
+          if (this.view === view) return;
+          this.view = view;
+          this.routesLoaded = false;
+          this.refresh(true);
+        },
+        clearRouteDraft() {
+          this.routeDraft = emptyRoute();
+          this.routeInbounds = { entry: [], landing: [] };
+          this.routeToDelete = null;
+        },
+        editRoute(route = null) {
+          this.clearRouteDraft();
+          if (route) this.routeDraft = { ...route };
+          this.show('route-edit');
+          return this.action(async () => {
+            await Promise.all([this.loadRouteInbounds('entry'), this.loadRouteInbounds('landing')]);
+          }, '无法加载入站选项。');
+        },
+        changeRouteMode(mode) {
+          this.routeDraft.mode = mode;
+          if (mode === 'relay_realm') this.routeDraft.entry_inbound_id = '';
+          if (mode === 'direct') {
+            this.routeDraft.landing_node_id = '';
+            this.routeDraft.landing_inbound_id = '';
+            this.routeInbounds.landing = [];
+          }
+          return this.action(() => this.loadRouteInbounds('entry'), '无法加载入口入站。');
+        },
+        changeRouteNode(side, id) {
+          this.routeDraft[side + '_node_id'] = id;
+          this.routeDraft[side + '_inbound_id'] = '';
+          return this.action(() => this.loadRouteInbounds(side), '无法加载入站选项。');
+        },
+        async loadRouteInbounds(side) {
+          this.routeInbounds[side] = [];
+          const id = this.routeDraft[side + '_node_id'];
+          if (!id || (side === 'entry' && this.routeDraft.mode === 'relay_realm')) return;
+          const inbounds = await this.request('/api/nodes/' + id + '/inbounds');
+          if (this.mode === 'route-edit') {
+            this.routeInbounds[side] = inbounds.map(({ id, name, protocol, listen_port, enabled }) =>
+              ({ id, name, protocol, listen_port, enabled }));
+          }
+        },
+        inboundLabel(inbound) {
+          return inbound.name + ' · ' + this.protocolLabel(inbound.protocol) + ' · ' +
+            inbound.listen_port + (inbound.enabled ? '' : '（已停用）');
+        },
+        routePayload(route) {
+          const { name, mode, entry_node_id, entry_inbound_id, landing_node_id, landing_inbound_id, enabled, sort_order } = route;
+          return { name, mode, entry_node_id, enabled, sort_order,
+            entry_listen_port: mode === 'relay_realm' ? route.entry_listen_port : 0,
+            entry_inbound_id: mode === 'relay_realm' ? '' : entry_inbound_id,
+            landing_node_id: mode === 'direct' ? '' : landing_node_id,
+            landing_inbound_id: mode === 'direct' ? '' : landing_inbound_id };
+        },
+        saveRoute() {
+          return this.action(async () => {
+            const { id } = this.routeDraft;
+            await this.request(id ? '/api/routes/' + id : '/api/routes', id ? 'PUT' : 'POST', this.routePayload(this.routeDraft));
+            this.$refs.dialog.close();
+            await this.refresh(true);
+          }, '无法保存链路。');
+        },
+        toggleRoute(route) {
+          return this.action(async () => {
+            await this.request('/api/routes/' + route.id, 'PUT', this.routePayload({ ...route, enabled: !route.enabled }));
+            await this.refresh(true);
+          }, '无法切换链路状态。');
+        },
+        removeRoute() {
+          return this.action(async () => {
+            await this.request('/api/routes/' + this.routeToDelete.id, 'DELETE');
+            this.$refs.dialog.close();
+            await this.refresh(true);
+          }, '无法删除链路。');
+        },
+        endpointLabel(id, port) {
+          const node = this.nodes.find(node => node.id === id);
+          return (node?.name || '未知主机') + (port ? ':' + port : '');
+        },
+        endpointAddress(id, port) {
+          const node = this.nodes.find(node => node.id === id);
+          const host = (node?.override_host || node?.public_ipv4 || node?.public_ipv6 || '').replace(/^\[(.*)\]$/, '$1');
+          if (!host || !port) return '';
+          return (host.includes(':') ? '[' + host + ']' : host) + ':' + port;
+        },
+        routeLatency(route) {
+          if (!route.enabled) return '已停用';
+          if (!route.entry_enabled || !route.landing_enabled) return '入站已停用';
+          if (!this.endpointAddress(route.landing_node_id, route.landing_port)) return '等待落地地址';
+          const node = this.nodes.find(node => node.id === route.entry_node_id);
+          if (!node?.online) return '入口 Agent 离线';
+          if (!node.sync_version || node.metrics?.ping_version !== node.sync_version) return '等待探测';
+          const latency = node.metrics.pings?.[route.id];
+          if (latency == null) return '等待探测';
+          return latency < 0 ? '探测无响应' : latency.toFixed(1) + ' ms';
+        },
         protocolLabel(protocol) {
           return { 'vless-reality': 'VLESS + Reality', hy2: 'Hysteria2', ss2022: 'SS-2022', trojan: 'Trojan' }[protocol] || protocol;
         },
@@ -595,7 +822,9 @@
             'role must be line, landing, or both': '请选择有效角色。',
             'inbound name is required': '请输入入站名称。',
             'listen_port must be between 1 and 65535': '监听端口必须在 1–65535 之间。',
-            'listen_port already in use on this node': '该主机已有入站使用此端口。',
+            'listen_port already in use on this node': '该主机的入站或 Realm 链路已占用此端口。',
+            'route name is required': '请输入链路名称。',
+            'entry_inbound_id already used by an enabled direct or relay_singbox route': '该入口入站已被启用的直连或 sing-box 链路占用。',
           };
           return messages[error.message] || error.message;
         },

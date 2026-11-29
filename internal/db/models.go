@@ -34,13 +34,6 @@ type NodeFields struct {
 	OverrideHost string `json:"override_host"`
 }
 
-type Route struct {
-	ID, Name, Mode, EntryNodeID, EntryInboundID, LandingNodeID, LandingInboundID string
-	EntryListenPort, SortOrder                                                   int
-	Enabled                                                                      bool
-	CreatedAt                                                                    int64
-}
-
 type Setting struct {
 	Key, Value string
 }

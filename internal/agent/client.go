@@ -47,7 +47,7 @@ func Run(ctx context.Context, server, token, name string, options SupervisorOpti
 	}
 	defer func() {
 		if err := supervisor.Close(); err != nil {
-			slog.Error("close sing-box supervisor", "error", err)
+			slog.Error("close process supervisor", "error", err)
 		}
 	}()
 
@@ -158,7 +158,7 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 			}
 		case <-ticker.C:
 			sampleCtx, cancel := context.WithTimeout(ctx, proto.MetricsInterval)
-			metrics, err := samples.collect(sampleCtx, panel)
+			metrics, err := samples.collect(sampleCtx, panel, supervisor.pings.Load())
 			cancel()
 			if err != nil {
 				slog.Warn("collect metrics", "error", err)

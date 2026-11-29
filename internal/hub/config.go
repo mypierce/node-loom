@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -32,19 +31,26 @@ func (state *nodeState) queueConfig() {
 	}
 }
 
-func (h *Hub) ConfigChanged(id string) {
+func (h *Hub) ConfigChanged(ids ...string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if state, ok := h.nodes[id]; ok && !h.closed {
-		state.queueConfig()
-		h.nodes[id] = state
+	if h.closed {
+		return
+	}
+	queued := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if state, ok := h.nodes[id]; ok && state.conn != nil && !queued[id] {
+			state.queueConfig()
+			h.nodes[id] = state
+			queued[id] = true
+		}
 	}
 }
 
 // PushConfigs is the connection's sole WebSocket data writer. The buffered wakeup
 // coalesces changes while compilation or a write is in progress.
 func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, changes <-chan struct{},
-	compile func(context.Context) (json.RawMessage, error)) {
+	compile func(context.Context) (proto.ApplyConfig, error)) {
 	var handledRevision uint64
 	for ctx.Err() == nil {
 		select {
@@ -68,19 +74,17 @@ func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, 
 		compileCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		config, err := compile(compileCtx)
 		cancel()
-		var version string
 		if err == nil {
-			version = proto.ConfigVersion(config)
+			config.Version = proto.ConfigVersion(config)
 		}
-		if !h.recordConfig(id, conn, state.configRevision, version, err) {
+		if !h.recordConfig(id, conn, state.configRevision, config.Version, err) {
 			continue
 		}
 		handledRevision = state.configRevision
 		if err != nil {
 			continue
 		}
-		message := proto.Message[proto.ApplyConfig]{Type: proto.TypeApplyConfig,
-			Data: proto.ApplyConfig{Version: version, SingboxConfig: config}}
+		message := proto.Message[proto.ApplyConfig]{Type: proto.TypeApplyConfig, Data: config}
 		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			conn.Close()
 			return

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,22 +32,31 @@ const (
 type SupervisorOptions struct {
 	StateDir   string
 	SingboxBin string
+	RealmBin   string
 }
 
 type Supervisor struct {
-	mu         sync.Mutex
-	configPath string
-	binary     string
-	lock       *os.File
-	tempDir    bool
-	version    string
-	process    *singboxProcess
-	closed     bool
-	cancel     context.CancelFunc
-	done       chan struct{}
+	mu      sync.Mutex
+	singbox service
+	realm   service
+	pings   atomic.Pointer[proto.ApplyConfig]
+	lock    *os.File
+	tempDir bool
+	closed  bool
+	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
-type singboxProcess struct {
+type service struct {
+	name       string
+	configPath string
+	binary     string
+	args       []string
+	config     []byte
+	process    *managedProcess
+}
+
+type managedProcess struct {
 	cmd    *exec.Cmd
 	done   chan struct{}
 	err    error // Read after done closes.
@@ -55,6 +66,9 @@ type singboxProcess struct {
 func NewSupervisor(options SupervisorOptions) (*Supervisor, error) {
 	if options.SingboxBin == "" {
 		options.SingboxBin = "sing-box"
+	}
+	if options.RealmBin == "" {
+		options.RealmBin = "realm"
 	}
 	dir := options.StateDir
 	if dir == "" {
@@ -78,14 +92,22 @@ func NewSupervisor(options SupervisorOptions) (*Supervisor, error) {
 		return nil, fmt.Errorf("open state directory %s: %w", dir, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	singboxPath := filepath.Join(dir, "config.json")
+	realmPath := filepath.Join(dir, "realm.toml")
 	s := &Supervisor{
-		configPath: filepath.Join(dir, "config.json"), binary: options.SingboxBin,
+		singbox: service{name: "sing-box", configPath: singboxPath, binary: options.SingboxBin,
+			args: []string{"run", "-c", singboxPath}},
+		realm: service{name: "realm", configPath: realmPath, binary: options.RealmBin,
+			args: []string{"-c", realmPath}},
 		lock: lock, tempDir: tempDir, cancel: cancel, done: make(chan struct{}),
 	}
-	if config, err := os.ReadFile(s.configPath); err == nil {
-		s.version = proto.ConfigVersion(config)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		slog.Warn("read saved sing-box config", "error", err)
+	for _, runtime := range []*service{&s.singbox, &s.realm} {
+		config, err := os.ReadFile(runtime.configPath)
+		if err == nil {
+			runtime.config = config
+		} else if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("read saved config", "service", runtime.name, "error", err)
+		}
 	}
 	go s.watch(ctx)
 	return s, nil
@@ -110,16 +132,31 @@ func (s *Supervisor) Apply(ctx context.Context, config proto.ApplyConfig) error 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return errors.New("sing-box supervisor is closed")
+		return errors.New("supervisor is closed")
 	}
-	if len(config.SingboxConfig) == 0 || proto.ConfigVersion(config.SingboxConfig) != config.Version {
-		return errors.New("sing-box configuration does not match its SHA256 version")
+	if len(config.SingboxConfig) == 0 || config.Version == "" || proto.ConfigVersion(config) != config.Version {
+		return errors.New("configuration does not match its SHA256 version")
 	}
-	if config.Version == s.version && s.running() {
+	s.pings.Store(&proto.ApplyConfig{Version: config.Version, PingTargets: maps.Clone(config.PingTargets),
+		PingProtocols: maps.Clone(config.PingProtocols)})
+
+	realmConfig := []byte(config.RealmConfig)
+	realmChanged := !bytes.Equal(realmConfig, s.realm.config)
+	var stopRealm func() error
+	if realmChanged {
+		// Release old Realm listeners before starting sing-box. A coalesced
+		// update can move a port from one runtime to the other.
+		stopRealm = s.realm.stop
+	}
+	singboxErr := s.singbox.applySingbox(ctx, config.SingboxConfig, stopRealm)
+	return errors.Join(singboxErr, s.realm.applyRealm(realmConfig))
+}
+
+func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall func() error) error {
+	if bytes.Equal(config, s.config) && s.running() {
 		return nil
 	}
-
-	path, err := s.stage(config.SingboxConfig)
+	path, err := stageConfig(s.configPath, config)
 	if err != nil {
 		return fmt.Errorf("stage sing-box config: %w", err)
 	}
@@ -132,10 +169,18 @@ func (s *Supervisor) Apply(ctx context.Context, config proto.ApplyConfig) error 
 	}
 
 	backup := ""
-	if s.version != "" {
+	if len(s.config) != 0 {
 		backup = path + ".previous"
 		if err := os.Link(s.configPath, backup); err != nil {
 			return fmt.Errorf("back up previous sing-box config: %w", err)
+		}
+	}
+	if beforeInstall != nil {
+		if err := beforeInstall(); err != nil {
+			if backup != "" {
+				os.Remove(backup)
+			}
+			return err
 		}
 	}
 	if err := os.Rename(path, s.configPath); err != nil {
@@ -148,15 +193,46 @@ func (s *Supervisor) Apply(ctx context.Context, config proto.ApplyConfig) error 
 	if err := s.restart(); err != nil {
 		return errors.Join(err, s.rollback(backup))
 	}
-	s.version = config.Version
+	s.config = bytes.Clone(config)
 	if backup != "" {
 		os.Remove(backup)
 	}
 	return nil
 }
 
-func (s *Supervisor) stage(config []byte) (string, error) {
-	file, err := os.CreateTemp(filepath.Dir(s.configPath), ".config-*.json")
+func (s *service) applyRealm(config []byte) error {
+	if bytes.Equal(config, s.config) {
+		return s.ensureRunning()
+	}
+	if len(config) == 0 {
+		if err := s.stop(); err != nil {
+			return err
+		}
+		if err := os.Remove(s.configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.Join(fmt.Errorf("remove realm config: %w", err), s.ensureRunning())
+		}
+		s.config = nil
+		return nil
+	}
+	path, err := stageConfig(s.configPath, config)
+	if err != nil {
+		return errors.Join(fmt.Errorf("stage realm config: %w", err), s.ensureRunning())
+	}
+	defer os.Remove(path)
+	if err := s.stop(); err != nil {
+		return err
+	}
+	if err := os.Rename(path, s.configPath); err != nil {
+		return errors.Join(fmt.Errorf("install realm config: %w", err), s.ensureRunning())
+	}
+	// Keep the desired config so the watchdog can retry after a missing
+	// executable or a transient startup failure.
+	s.config = config
+	return s.start()
+}
+
+func stageConfig(configPath string, config []byte) (string, error) {
+	file, err := os.CreateTemp(filepath.Dir(configPath), ".config-*"+filepath.Ext(configPath))
 	if err != nil {
 		return "", err
 	}
@@ -173,7 +249,7 @@ func (s *Supervisor) stage(config []byte) (string, error) {
 	return path, nil
 }
 
-func (s *Supervisor) check(ctx context.Context, path string) error {
+func (s *service) check(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	var output diagnosticOutput
@@ -189,7 +265,7 @@ func (s *Supervisor) check(ctx context.Context, path string) error {
 	return nil
 }
 
-func (s *Supervisor) running() bool {
+func (s *service) running() bool {
 	if s.process == nil {
 		return false
 	}
@@ -201,13 +277,13 @@ func (s *Supervisor) running() bool {
 	}
 }
 
-func (s *Supervisor) start() error {
-	cmd := exec.Command(s.binary, "run", "-c", s.configPath)
-	process := &singboxProcess{cmd: cmd, done: make(chan struct{})}
+func (s *service) start() error {
+	cmd := exec.Command(s.binary, s.args...)
+	process := &managedProcess{cmd: cmd, done: make(chan struct{})}
 	cmd.WaitDelay = time.Second
-	cmd.Stderr = &process.output
+	cmd.Stdout, cmd.Stderr = &process.output, &process.output
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start sing-box: %w", err)
+		return fmt.Errorf("start %s: %w", s.name, err)
 	}
 	s.process = process
 	go func() {
@@ -219,20 +295,20 @@ func (s *Supervisor) start() error {
 	defer timer.Stop()
 	select {
 	case <-process.done:
-		return process.exitError()
+		return process.exitError(s.name)
 	case <-timer.C:
 		return nil
 	}
 }
 
-func (s *Supervisor) stop() error {
+func (s *service) stop() error {
 	if !s.running() {
 		s.process = nil
 		return nil
 	}
 	process := s.process
 	if err := process.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return fmt.Errorf("stop sing-box: %w", err)
+		return fmt.Errorf("stop %s: %w", s.name, err)
 	}
 	timer := time.NewTimer(stopTimeout)
 	defer timer.Stop()
@@ -240,7 +316,7 @@ func (s *Supervisor) stop() error {
 	case <-process.done:
 	case <-timer.C:
 		if err := process.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return fmt.Errorf("kill unresponsive sing-box: %w", err)
+			return fmt.Errorf("kill unresponsive %s: %w", s.name, err)
 		}
 		<-process.done
 	}
@@ -248,14 +324,14 @@ func (s *Supervisor) stop() error {
 	return nil
 }
 
-func (s *Supervisor) restart() error {
+func (s *service) restart() error {
 	if err := s.stop(); err != nil {
 		return err
 	}
 	return s.start()
 }
 
-func (s *Supervisor) rollback(backup string) error {
+func (s *service) rollback(backup string) error {
 	if backup == "" {
 		if err := os.Remove(s.configPath); err != nil {
 			return fmt.Errorf("remove failed sing-box config: %w", err)
@@ -263,7 +339,7 @@ func (s *Supervisor) rollback(backup string) error {
 		return nil
 	}
 	if err := os.Rename(backup, s.configPath); err != nil {
-		s.version = ""
+		s.config = nil
 		return fmt.Errorf("restore previous sing-box config (saved as %s): %w", backup, err)
 	}
 	if !s.running() {
@@ -274,18 +350,29 @@ func (s *Supervisor) rollback(backup string) error {
 	return nil
 }
 
+func (s *service) ensureRunning() error {
+	if len(s.config) == 0 || s.running() {
+		return nil
+	}
+	return s.start()
+}
+
 func (s *Supervisor) watch(ctx context.Context) {
 	defer close(s.done)
 	ticker := time.NewTicker(restartInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		s.mu.Lock()
-		if ctx.Err() == nil && s.version != "" && !s.running() {
-			if s.process != nil {
-				slog.Warn("sing-box stopped", "error", s.process.exitError())
+		for _, runtime := range []*service{&s.singbox, &s.realm} {
+			if ctx.Err() != nil {
+				break
 			}
-			if err := s.start(); err != nil {
-				slog.Warn("could not restart sing-box", "error", err)
+			if runtime.process != nil && !runtime.running() {
+				slog.Warn("managed process stopped", "service", runtime.name, "error", runtime.process.exitError(runtime.name))
+				runtime.process = nil
+			}
+			if err := runtime.ensureRunning(); err != nil {
+				slog.Warn("could not restart managed process", "service", runtime.name, "error", err)
 			}
 		}
 		s.mu.Unlock()
@@ -306,22 +393,19 @@ func (s *Supervisor) Close() error {
 		return nil
 	}
 	s.closed = true
-	if err := s.stop(); err != nil {
-		return err
-	}
-	err := s.lock.Close()
+	err := errors.Join(s.singbox.stop(), s.realm.stop(), s.lock.Close())
 	if s.tempDir {
-		err = errors.Join(err, os.RemoveAll(filepath.Dir(s.configPath)))
+		err = errors.Join(err, os.RemoveAll(filepath.Dir(s.singbox.configPath)))
 	}
 	return err
 }
 
-func (p *singboxProcess) exitError() error {
+func (p *managedProcess) exitError(name string) error {
 	err := p.err
 	if err == nil {
 		err = errors.New("process exited")
 	}
-	return p.output.wrap("sing-box run", err)
+	return p.output.wrap(name+" exited", err)
 }
 
 type diagnosticOutput struct{ buffer bytes.Buffer }

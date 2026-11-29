@@ -57,6 +57,8 @@ func (s *server) createInbound(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
 	inbound, err := s.store.CreateInbound(r.Context(), r.PathValue("id"), fields)
 	if err != nil {
 		handleDBError(w, err)
@@ -71,22 +73,38 @@ func (s *server) updateInbound(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	inbound, err := s.store.UpdateInbound(r.Context(), r.PathValue("id"), fields)
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	id := r.PathValue("id")
+	entries, err := s.store.DependentEntries(r.Context(), "", id)
 	if err != nil {
 		handleDBError(w, err)
 		return
 	}
-	s.hub.ConfigChanged(inbound.NodeID)
+	inbound, err := s.store.UpdateInbound(r.Context(), id, fields)
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	s.hub.ConfigChanged(append(entries, inbound.NodeID)...)
 	writeJSON(w, http.StatusOK, inbound)
 }
 
 func (s *server) deleteInbound(w http.ResponseWriter, r *http.Request) {
-	inbound, err := s.store.DeleteInbound(r.Context(), r.PathValue("id"))
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	id := r.PathValue("id")
+	entries, err := s.store.DependentEntries(r.Context(), "", id)
 	if err != nil {
 		handleDBError(w, err)
 		return
 	}
-	s.hub.ConfigChanged(inbound.NodeID)
+	inbound, err := s.store.DeleteInbound(r.Context(), id)
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	s.hub.ConfigChanged(append(entries, inbound.NodeID)...)
 	w.WriteHeader(http.StatusNoContent)
 }
 

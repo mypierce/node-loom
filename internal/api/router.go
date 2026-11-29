@@ -18,13 +18,13 @@ import (
 )
 
 type server struct {
-	store          *db.Store
-	hub            *hub.Hub
-	passwordHash   string
-	secureCookie   bool
-	sessionsMu     sync.Mutex
-	sessions       map[string]time.Time
-	registrationMu sync.Mutex
+	store        *db.Store
+	hub          *hub.Hub
+	passwordHash string
+	secureCookie bool
+	sessionsMu   sync.Mutex
+	sessions     map[string]time.Time
+	topologyMu   sync.Mutex // Serializes mutations and their dependency notifications.
 }
 
 func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool) (http.Handler, error) {
@@ -51,6 +51,10 @@ func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 	mux.HandleFunc("POST /api/nodes/{id}/inbounds", s.requireLogin(s.createInbound))
 	mux.HandleFunc("PUT /api/inbounds/{id}", s.requireLogin(s.updateInbound))
 	mux.HandleFunc("DELETE /api/inbounds/{id}", s.requireLogin(s.deleteInbound))
+	mux.HandleFunc("GET /api/routes", s.requireLogin(s.listRoutes))
+	mux.HandleFunc("POST /api/routes", s.requireLogin(s.createRoute))
+	mux.HandleFunc("PUT /api/routes/{id}", s.requireLogin(s.updateRoute))
+	mux.HandleFunc("DELETE /api/routes/{id}", s.requireLogin(s.deleteRoute))
 	mux.HandleFunc("POST /api/tools/keygen", s.requireLogin(s.keygen))
 
 	protection := http.NewCrossOriginProtection()
@@ -97,11 +101,13 @@ func handleDBError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
-	case errors.Is(err, db.ErrPortConflict):
+	case errors.Is(err, db.ErrPortConflict), errors.Is(err, db.ErrRouteInboundConflict):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrNodeName), errors.Is(err, db.ErrNodeRole),
 		errors.Is(err, db.ErrInboundName), errors.Is(err, db.ErrInboundProtocol),
-		errors.Is(err, db.ErrInboundPort), errors.Is(err, db.ErrInboundConfig):
+		errors.Is(err, db.ErrInboundPort), errors.Is(err, db.ErrInboundConfig),
+		errors.Is(err, db.ErrRouteName), errors.Is(err, db.ErrRouteMode),
+		errors.Is(err, db.ErrRouteFields), errors.Is(err, db.ErrRouteReference):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		slog.Error("database request failed", "error", err)

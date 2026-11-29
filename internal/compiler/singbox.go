@@ -26,11 +26,55 @@ type singboxConfig struct {
 	Inbounds  []singboxInbound  `json:"inbounds"`
 	Outbounds []singboxOutbound `json:"outbounds"`
 	Route     struct {
-		Final string `json:"final"`
+		Final string             `json:"final"`
+		Rules []singboxRouteRule `json:"rules,omitempty"`
 	} `json:"route"`
+	DNS *singboxDNS `json:"dns,omitempty"`
 }
 
 type singboxOutbound struct {
+	Type           string            `json:"type"`
+	Tag            string            `json:"tag"`
+	Server         string            `json:"server,omitempty"`
+	ServerPort     int               `json:"server_port,omitempty"`
+	DomainResolver string            `json:"domain_resolver,omitempty"`
+	UUID           string            `json:"uuid,omitempty"`
+	Flow           string            `json:"flow,omitempty"`
+	Method         string            `json:"method,omitempty"`
+	Password       string            `json:"password,omitempty"`
+	TLS            *singboxClientTLS `json:"tls,omitempty"`
+}
+
+type singboxClientTLS struct {
+	Enabled    bool                  `json:"enabled"`
+	ServerName string                `json:"server_name,omitempty"`
+	Insecure   bool                  `json:"insecure,omitempty"`
+	UTLS       *singboxUTLS          `json:"utls,omitempty"`
+	Reality    *singboxClientReality `json:"reality,omitempty"`
+}
+
+type singboxUTLS struct {
+	Enabled     bool   `json:"enabled"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+type singboxClientReality struct {
+	Enabled   bool   `json:"enabled"`
+	PublicKey string `json:"public_key"`
+	ShortID   string `json:"short_id"`
+}
+
+type singboxRouteRule struct {
+	Inbound  []string `json:"inbound"`
+	Action   string   `json:"action"`
+	Outbound string   `json:"outbound,omitempty"`
+}
+
+type singboxDNS struct {
+	Servers []singboxDNSServer `json:"servers"`
+}
+
+type singboxDNSServer struct {
 	Type string `json:"type"`
 	Tag  string `json:"tag"`
 }
@@ -61,6 +105,7 @@ type singboxTLS struct {
 }
 
 type singboxReality struct {
+	publicKey  string
 	Enabled    bool     `json:"enabled"`
 	PrivateKey string   `json:"private_key"`
 	ShortID    []string `json:"short_id"`
@@ -72,6 +117,14 @@ type singboxReality struct {
 
 // CompileSingbox expects the inbounds of one node in listen-port order.
 func CompileSingbox(inbounds []db.Inbound) (json.RawMessage, error) {
+	config, err := buildSingbox(inbounds)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(config)
+}
+
+func buildSingbox(inbounds []db.Inbound) (singboxConfig, error) {
 	config := singboxConfig{
 		Inbounds:  make([]singboxInbound, 0, len(inbounds)),
 		Outbounds: []singboxOutbound{{Type: "direct", Tag: "direct"}},
@@ -82,18 +135,44 @@ func CompileSingbox(inbounds []db.Inbound) (json.RawMessage, error) {
 			continue
 		}
 		if inbound.ListenPort < 1 || inbound.ListenPort > 65535 {
-			return nil, fmt.Errorf("inbound %q: %w", inbound.Name, db.ErrInboundPort)
+			return singboxConfig{}, fmt.Errorf("inbound %q: %w", inbound.Name, db.ErrInboundPort)
 		}
 		entry, err := protocolOptions(inbound.Protocol, inbound.ConfigJSON)
 		if err != nil {
-			return nil, fmt.Errorf("inbound %q: %w", inbound.Name, err)
+			return singboxConfig{}, fmt.Errorf("inbound %q: %w", inbound.Name, err)
 		}
 		entry.Tag = inbound.ID
 		entry.Listen = "::"
 		entry.ListenPort = inbound.ListenPort
 		config.Inbounds = append(config.Inbounds, entry)
 	}
-	return json.Marshal(config)
+	return config, nil
+}
+
+func landingOutbound(tag, host string, inbound db.Inbound) (singboxOutbound, error) {
+	server, err := protocolOptions(inbound.Protocol, inbound.ConfigJSON)
+	if err != nil {
+		return singboxOutbound{}, err
+	}
+	out := singboxOutbound{Type: server.Type, Tag: tag, Server: host, ServerPort: inbound.ListenPort}
+	if net.ParseIP(host) == nil {
+		out.DomainResolver = "local"
+	}
+	switch inbound.Protocol {
+	case db.VLESSReality:
+		reality := server.TLS.Reality
+		out.UUID, out.Flow = server.Users[0].UUID, server.Users[0].Flow
+		out.TLS = &singboxClientTLS{Enabled: true, ServerName: server.TLS.ServerName,
+			UTLS: &singboxUTLS{Enabled: true, Fingerprint: "chrome"},
+			Reality: &singboxClientReality{Enabled: true, ShortID: reality.ShortID[0],
+				PublicKey: reality.publicKey}}
+	case db.Hysteria2, db.Trojan:
+		out.Password = server.Users[0].Password
+		out.TLS = &singboxClientTLS{Enabled: true, ServerName: server.TLS.ServerName, Insecure: true}
+	case db.Shadowsocks:
+		out.Method, out.Password = server.Method, server.Password
+	}
+	return out, nil
 }
 
 func ValidateParameters(protocol string, raw json.RawMessage) error {
@@ -156,7 +235,8 @@ func realityOptions(p Parameters) (singboxInbound, error) {
 	if err != nil {
 		return singboxInbound{}, parameterError("private_key must be a raw base64url X25519 key")
 	}
-	if p.PublicKey != "" && p.PublicKey != base64.RawURLEncoding.EncodeToString(privateKey.PublicKey().Bytes()) {
+	publicKey := base64.RawURLEncoding.EncodeToString(privateKey.PublicKey().Bytes())
+	if p.PublicKey != "" && p.PublicKey != publicKey {
 		return singboxInbound{}, parameterError("public_key must match private_key")
 	}
 	if _, err := hex.DecodeString(p.ShortID); err != nil || len(p.ShortID) < 2 || len(p.ShortID) > 16 {
@@ -181,7 +261,7 @@ func realityOptions(p Parameters) (singboxInbound, error) {
 		return singboxInbound{}, parameterError("flow must be empty or xtls-rprx-vision")
 	}
 	reality := &singboxReality{Enabled: true, PrivateKey: base64.RawURLEncoding.EncodeToString(keyBytes),
-		ShortID: []string{p.ShortID}}
+		ShortID: []string{p.ShortID}, publicKey: publicKey}
 	reality.Handshake.Server = p.HandshakeServer
 	reality.Handshake.ServerPort = p.HandshakePort
 	return singboxInbound{Type: "vless", Users: []singboxUser{{UUID: id.String(), Flow: p.Flow}},

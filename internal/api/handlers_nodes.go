@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"pulse-relay/internal/db"
 	"pulse-relay/internal/hub"
@@ -54,26 +55,49 @@ func (s *server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &fields) {
 		return
 	}
-	node, err := s.store.UpdateNode(r.Context(), r.PathValue("id"), fields)
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	ctx := r.Context()
+	id := r.PathValue("id")
+	current, err := s.store.Node(ctx, id)
 	if err != nil {
 		handleDBError(w, err)
 		return
 	}
+	var entries []string
+	if current.OverrideHost != strings.TrimSpace(fields.OverrideHost) {
+		entries, err = s.store.DependentEntries(ctx, id, "")
+		if err != nil {
+			handleDBError(w, err)
+			return
+		}
+		entries = append(entries, id)
+	}
+	node, err := s.store.UpdateNode(ctx, id, fields)
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	s.hub.ConfigChanged(entries...)
 	writeJSON(w, http.StatusOK, node)
 }
 
 func (s *server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.registrationMu.Lock()
-	err := s.store.DeleteNode(r.Context(), id)
-	if err == nil {
-		s.hub.Remove(id)
-	}
-	s.registrationMu.Unlock()
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	ctx := r.Context()
+	entries, err := s.store.DependentEntries(ctx, id, "")
 	if err != nil {
 		handleDBError(w, err)
 		return
 	}
+	if err := s.store.DeleteNode(ctx, id); err != nil {
+		handleDBError(w, err)
+		return
+	}
+	s.hub.Remove(id)
+	s.hub.ConfigChanged(entries...)
 	w.WriteHeader(http.StatusNoContent)
 }
 

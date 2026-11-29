@@ -210,7 +210,7 @@ esac
 	})
 	configPath := filepath.Join(dir, "config.json")
 	activeConfig, err := os.ReadFile(configPath)
-	if err != nil || proto.ConfigVersion(activeConfig) != activeVersion() ||
+	if err != nil || proto.ConfigVersion(proto.ApplyConfig{SingboxConfig: activeConfig}) != activeVersion() ||
 		!bytes.Contains(activeConfig, []byte(`"listen_port":2443`)) {
 		t.Fatalf("active file does not contain synced config: %v", err)
 	}
@@ -221,7 +221,7 @@ esac
 		return status.SyncStatus == hub.SyncError && strings.Contains(status.SyncError, "mock rejected listen port 2999")
 	})
 	after, err := os.ReadFile(configPath)
-	if err != nil || !bytes.Equal(after, activeConfig) || activeVersion() == proto.ConfigVersion(after) {
+	if err != nil || !bytes.Equal(after, activeConfig) || activeVersion() == proto.ConfigVersion(proto.ApplyConfig{SingboxConfig: after}) {
 		t.Fatal("failed version replaced the running config or was shown as the applied version")
 	}
 	doRequest(t, panel, "DELETE", "/api/inbounds/"+inbound.ID, "", session, 204).Body.Close()
@@ -250,8 +250,8 @@ func readApply(t *testing.T, conn *websocket.Conn) proto.ApplyConfig {
 		t.Fatal(err)
 	}
 	if message.Type != proto.TypeApplyConfig || !json.Valid(message.Data.SingboxConfig) ||
-		message.Data.Version != proto.ConfigVersion(message.Data.SingboxConfig) {
-		t.Fatal("expected a sing-box config matching its SHA256 version")
+		message.Data.Version != proto.ConfigVersion(message.Data) {
+		t.Fatal("expected a config bundle matching its SHA256 version")
 	}
 	return message.Data
 }

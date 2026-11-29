@@ -91,7 +91,11 @@ func (s *Store) Inbound(ctx context.Context, id string) (Inbound, error) {
 }
 
 func (s *Store) ListInbounds(ctx context.Context, nodeID string) ([]Inbound, error) {
-	rows, err := s.QueryContext(ctx, "SELECT "+inboundColumns+" FROM inbounds WHERE node_id = ? ORDER BY listen_port, id", nodeID)
+	return listInbounds(ctx, s.DB, nodeID)
+}
+
+func listInbounds(ctx context.Context, q rowQuerier, nodeID string) ([]Inbound, error) {
+	rows, err := q.QueryContext(ctx, "SELECT "+inboundColumns+" FROM inbounds WHERE node_id = ? ORDER BY listen_port, id", nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -115,18 +119,52 @@ func (s *Store) CreateInbound(ctx context.Context, nodeID string, fields Inbound
 	if err != nil {
 		return Inbound{}, err
 	}
-	return scanInbound(s.QueryRowContext(ctx, `INSERT INTO inbounds (`+inboundColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+inboundColumns, id.String(), nodeID,
-		strings.TrimSpace(fields.Name), fields.Protocol, fields.ListenPort, string(fields.ConfigJSON), fields.Enabled, time.Now().Unix()))
+	return s.saveInbound(ctx, id.String(), nodeID, fields, true)
 }
 
 func (s *Store) UpdateInbound(ctx context.Context, id string, fields InboundFields) (Inbound, error) {
 	if err := fields.Validate(); err != nil {
 		return Inbound{}, err
 	}
-	return scanInbound(s.QueryRowContext(ctx, `UPDATE inbounds SET name = ?, protocol = ?, listen_port = ?, config_json = ?, enabled = ?
-		WHERE id = ? RETURNING `+inboundColumns, strings.TrimSpace(fields.Name), fields.Protocol, fields.ListenPort,
-		string(fields.ConfigJSON), fields.Enabled, id))
+	return s.saveInbound(ctx, id, "", fields, false)
+}
+
+func (s *Store) saveInbound(ctx context.Context, id, nodeID string, fields InboundFields, create bool) (Inbound, error) {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return Inbound{}, err
+	}
+	defer tx.Rollback()
+	if !create {
+		current, err := scanInbound(tx.QueryRowContext(ctx, "SELECT "+inboundColumns+" FROM inbounds WHERE id = ?", id))
+		if err != nil {
+			return Inbound{}, err
+		}
+		nodeID = current.NodeID
+	}
+
+	var conflict bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routes
+		WHERE mode = 'relay_realm' AND entry_node_id = ? AND entry_listen_port = ?)`,
+		nodeID, fields.ListenPort).Scan(&conflict); err != nil {
+		return Inbound{}, err
+	}
+	if conflict {
+		return Inbound{}, ErrPortConflict
+	}
+
+	args := []any{strings.TrimSpace(fields.Name), fields.Protocol, fields.ListenPort, string(fields.ConfigJSON), fields.Enabled, id}
+	query := `UPDATE inbounds SET name = ?, protocol = ?, listen_port = ?, config_json = ?, enabled = ? WHERE id = ?`
+	if create {
+		query = `INSERT INTO inbounds (name, protocol, listen_port, config_json, enabled, id, node_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+		args = append(args, nodeID, time.Now().Unix())
+	}
+	inbound, err := scanInbound(tx.QueryRowContext(ctx, query+" RETURNING "+inboundColumns, args...))
+	if err != nil {
+		return Inbound{}, err
+	}
+	return inbound, tx.Commit()
 }
 
 func (s *Store) DeleteInbound(ctx context.Context, id string) (Inbound, error) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -131,7 +132,7 @@ esac
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		restored.mu.Lock()
-		running := restored.running()
+		running := restored.singbox.running()
 		restored.mu.Unlock()
 		if running {
 			break
@@ -161,35 +162,135 @@ func TestSupervisorKeepsNoConfigOnInitialCheckFailure(t *testing.T) {
 	if err := s.Apply(t.Context(), testConfig("rejected")); err == nil {
 		t.Fatal("expected to reject the first config")
 	}
-	if _, err := os.Stat(s.configPath); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(s.singbox.configPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("config exists after check failure: %v", err)
 	}
 }
 
 func testConfig(marker string) proto.ApplyConfig {
 	data, _ := json.Marshal(map[string]string{"marker": marker})
-	return proto.ApplyConfig{Version: proto.ConfigVersion(data), SingboxConfig: data}
+	config := proto.ApplyConfig{SingboxConfig: data}
+	config.Version = proto.ConfigVersion(config)
+	return config
 }
 
-func activeProcess(t *testing.T, s *Supervisor) *singboxProcess {
+func activeProcess(t *testing.T, s *Supervisor) *managedProcess {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.running() {
+	if !s.singbox.running() {
 		t.Fatal("sing-box process is not running")
 	}
-	return s.process
+	return s.singbox.process
 }
 
 func assertSavedConfig(t *testing.T, s *Supervisor, config proto.ApplyConfig) os.FileInfo {
 	t.Helper()
-	data, err := os.ReadFile(s.configPath)
+	data, err := os.ReadFile(s.singbox.configPath)
 	if err != nil || !bytes.Equal(data, config.SingboxConfig) {
 		t.Fatalf("unexpected saved config: %s, %v", data, err)
 	}
-	info, err := os.Stat(s.configPath)
+	info, err := os.Stat(s.singbox.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return info
+}
+
+func TestSupervisorRealmLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	singbox := filepath.Join(dir, "mock-sing-box")
+	realm := filepath.Join(dir, "mock-realm")
+	const loop = "while :; do sleep 0.05; done\n"
+	const realmScript = `#!/bin/sh
+trap 'exit 0' TERM
+set -eu
+[ "$1" = "-c" ]
+[ "${2##*/}" = "realm.toml" ]
+[ -s "$2" ]
+printf '%s' "$$" > "$2.ready"
+`
+	for binary, script := range map[string]string{
+		singbox: "#!/bin/sh\n[ \"$1\" != check ] || exit 0\ntrap 'exit 0' TERM\n" + loop,
+		realm:   realmScript + loop,
+	} {
+		if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := NewSupervisor(SupervisorOptions{StateDir: dir, SingboxBin: singbox, RealmBin: realm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	config := testConfig("line")
+	config.RealmConfig = "[[endpoints]]\nlisten = \"[::]:20001\"\nremote = \"127.0.0.1:443\"\n"
+	config.Version = proto.ConfigVersion(config)
+	if err := s.Apply(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	singboxProcess := activeProcess(t, s)
+	currentRealm := func() *managedProcess {
+		t.Helper()
+		s.mu.Lock()
+		running, process := s.realm.running(), s.realm.process
+		s.mu.Unlock()
+		if !running {
+			t.Fatal("Realm is not running")
+		}
+		pid := strconv.Itoa(process.cmd.Process.Pid)
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			data, _ := os.ReadFile(filepath.Join(dir, "realm.toml.ready"))
+			if string(data) == pid {
+				return process
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("Realm did not finish setting up its signal handler")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	first := currentRealm()
+	data, err := os.ReadFile(filepath.Join(dir, "realm.toml"))
+	if err != nil || string(data) != config.RealmConfig {
+		t.Fatalf("unexpected realm.toml: %s, %v", data, err)
+	}
+
+	config.PingTargets = map[string]string{"route": "localhost:443"}
+	config.Version = proto.ConfigVersion(config)
+	if err := s.Apply(t.Context(), config); err != nil || currentRealm() != first || activeProcess(t, s) != singboxProcess {
+		t.Fatalf("probe-only update restarted a process: %v", err)
+	}
+	if pings := s.pings.Load(); pings.Version != config.Version || pings.PingTargets["route"] != "localhost:443" {
+		t.Fatalf("probe targets were not replaced: %+v", pings)
+	}
+
+	config.RealmConfig = strings.Replace(config.RealmConfig, ":443", ":8443", 1)
+	config.Version = proto.ConfigVersion(config)
+	if err := s.Apply(t.Context(), config); err != nil || currentRealm() == first || activeProcess(t, s) != singboxProcess {
+		t.Fatalf("Realm-only update did not restart just Realm: %v", err)
+	}
+	assertGraceful := func(process *managedProcess) {
+		t.Helper()
+		select {
+		case <-process.done:
+			if process.err != nil {
+				t.Fatal(process.err)
+			}
+		default:
+			t.Fatal("Realm process was not reaped")
+		}
+	}
+	assertGraceful(first)
+	second := currentRealm()
+	config = testConfig("line")
+	if err := s.Apply(t.Context(), config); err != nil || activeProcess(t, s) != singboxProcess {
+		t.Fatalf("clearing Realm interrupted sing-box: %v", err)
+	}
+	assertGraceful(second)
+	if _, err := os.Stat(filepath.Join(dir, "realm.toml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stopped Realm left a configuration to be picked up on restart: %v", err)
+	}
 }

@@ -17,11 +17,12 @@ func main() {
 	name := flag.String("name", "", "reported hostname (defaults to the system hostname)")
 	stateDir := flag.String("state-dir", "", "configuration directory (defaults to /var/lib/pulserelay or a temporary directory in the working directory)")
 	singboxBin := flag.String("singbox-bin", "sing-box", "path to the sing-box executable")
+	realmBin := flag.String("realm-bin", "realm", "path to the realm executable")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := agent.Run(ctx, *server, *token, *name, agent.SupervisorOptions{StateDir: *stateDir, SingboxBin: *singboxBin}); err != nil {
+	if err := agent.Run(ctx, *server, *token, *name, agent.SupervisorOptions{StateDir: *stateDir, SingboxBin: *singboxBin, RealmBin: *realmBin}); err != nil {
 		slog.Error("agent failed", "error", err)
 		os.Exit(1)
 	}

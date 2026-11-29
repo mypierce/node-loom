@@ -33,19 +33,23 @@ type Register struct {
 	RealmVersion   string `json:"realm_version"`
 }
 
+// PingProtocolQUIC indicates a UDP-only landing where TCP cannot measure latency.
+const PingProtocolQUIC = "quic"
+
 type Metrics struct {
-	CPUPct    float64            `json:"cpu_pct"`
-	MemUsed   uint64             `json:"mem_used"`
-	MemTotal  uint64             `json:"mem_total"`
-	DiskUsed  uint64             `json:"disk_used"`
-	DiskTotal uint64             `json:"disk_total"`
-	RXBPS     uint64             `json:"rx_bps"`
-	TXBPS     uint64             `json:"tx_bps"`
-	RXTotal   uint64             `json:"rx_total"`
-	TXTotal   uint64             `json:"tx_total"`
-	UptimeSec uint64             `json:"uptime_sec"`
-	TCPConns  int                `json:"tcp_conns"`
-	Pings     map[string]float64 `json:"pings"`
+	CPUPct      float64            `json:"cpu_pct"`
+	MemUsed     uint64             `json:"mem_used"`
+	MemTotal    uint64             `json:"mem_total"`
+	DiskUsed    uint64             `json:"disk_used"`
+	DiskTotal   uint64             `json:"disk_total"`
+	RXBPS       uint64             `json:"rx_bps"`
+	TXBPS       uint64             `json:"tx_bps"`
+	RXTotal     uint64             `json:"rx_total"`
+	TXTotal     uint64             `json:"tx_total"`
+	UptimeSec   uint64             `json:"uptime_sec"`
+	TCPConns    int                `json:"tcp_conns"`
+	PingVersion string             `json:"ping_version,omitempty"`
+	Pings       map[string]float64 `json:"pings"`
 }
 
 type ApplyAck struct {
@@ -55,13 +59,21 @@ type ApplyAck struct {
 }
 
 type ApplyConfig struct {
-	Version       string            `json:"version"`
+	Version       string            `json:"version,omitempty"`
 	SingboxConfig json.RawMessage   `json:"singbox_config"`
 	RealmConfig   string            `json:"realm_config,omitempty"`
 	PingTargets   map[string]string `json:"ping_targets,omitempty"`
+	PingProtocols map[string]string `json:"ping_protocols,omitempty"`
 }
 
-func ConfigVersion(config []byte) string {
-	digest := sha256.Sum256(config)
+// ConfigVersion hashes the configuration fields as one JSON document. JSON
+// encoding orders map keys and compacts embedded sing-box JSON for the wire.
+func ConfigVersion(config ApplyConfig) string {
+	config.Version = ""
+	payload, err := json.Marshal(config)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(payload)
 	return "sha256-" + hex.EncodeToString(digest[:])
 }

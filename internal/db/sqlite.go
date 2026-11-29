@@ -55,6 +55,26 @@ CREATE TABLE IF NOT EXISTS routes (
     created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS routes_entry_node ON routes(entry_node_id);
+CREATE INDEX IF NOT EXISTS routes_landing_node ON routes(landing_node_id);
+CREATE INDEX IF NOT EXISTS routes_entry_inbound ON routes(entry_inbound_id);
+CREATE INDEX IF NOT EXISTS routes_landing_inbound ON routes(landing_inbound_id);
+
+CREATE TRIGGER IF NOT EXISTS routes_delete_landing_node AFTER DELETE ON nodes
+BEGIN
+    DELETE FROM routes WHERE landing_node_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS routes_delete_inbound AFTER DELETE ON inbounds
+BEGIN
+    DELETE FROM routes WHERE entry_inbound_id = OLD.id OR landing_inbound_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS routes_update_entry_port AFTER UPDATE OF listen_port ON inbounds
+WHEN OLD.listen_port <> NEW.listen_port
+BEGIN
+    UPDATE routes SET entry_listen_port = NEW.listen_port
+    WHERE entry_inbound_id = NEW.id AND mode = 'relay_singbox' AND entry_listen_port <> 0;
+END;
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
