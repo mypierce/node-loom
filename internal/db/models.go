@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrNodeName = errors.New("node name is required")
-	ErrNodeRole = errors.New("role must be line, landing, or both")
-	cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+	ErrNotFound    = errors.New("not found")
+	ErrNodeName    = errors.New("node name is required")
+	ErrNodeRole    = errors.New("role must be line, landing, or both")
+	ErrNodeNATMode = errors.New("nat_mode must be auto, direct, or nat")
+	cgnatPrefix    = netip.MustParsePrefix("100.64.0.0/10")
 )
 
 type Node struct {
@@ -58,12 +59,25 @@ type NodeGeoIP struct {
 	ISP         string `json:"isp"`
 }
 
+// ResolveNAT returns whether a node is NAT considering any explicit nat_mode override.
+func ResolveNAT(natMode, localIPv4, publicIPv4 string) bool {
+	switch strings.TrimSpace(natMode) {
+	case "direct":
+		return false
+	case "nat":
+		return true
+	default:
+		return IsNAT(localIPv4, publicIPv4)
+	}
+}
+
 type NodeFields struct {
 	Name         string `json:"name"`
 	Role         string `json:"role"`
 	Region       string `json:"region"`
 	Tags         string `json:"tags"`
 	OverrideHost string `json:"override_host"`
+	NATMode      string `json:"nat_mode"`
 }
 
 type Setting struct {
@@ -71,7 +85,7 @@ type Setting struct {
 }
 
 const nodeColumns = `id, token, name, role, COALESCE(region, ''), COALESCE(tags, ''),
-	COALESCE(public_ipv4, ''), COALESCE(public_ipv6, ''), COALESCE(local_ipv4, ''), COALESCE(arch, ''),
+	COALESCE(public_ipv4, ''), COALESCE(public_ipv6, ''), COALESCE(local_ipv4, ''), COALESCE(nat_mode, ''), COALESCE(arch, ''),
 	COALESCE(override_host, ''), created_at, COALESCE(machine_id, ''),
 	COALESCE(country_code, ''), COALESCE(country, ''), COALESCE(isp, '')`
 
@@ -81,6 +95,7 @@ func (f *NodeFields) normalize() error {
 	f.Region = strings.TrimSpace(f.Region)
 	f.Tags = strings.TrimSpace(f.Tags)
 	f.OverrideHost = strings.TrimSpace(f.OverrideHost)
+	f.NATMode = strings.TrimSpace(f.NATMode)
 	if f.Name == "" {
 		return ErrNodeName
 	}
@@ -90,6 +105,13 @@ func (f *NodeFields) normalize() error {
 	case "line", "landing", "both":
 	default:
 		return ErrNodeRole
+	}
+	switch f.NATMode {
+	case "", "auto":
+		f.NATMode = ""
+	case "direct", "nat":
+	default:
+		return ErrNodeNATMode
 	}
 	return nil
 }
@@ -110,20 +132,20 @@ func (s *Store) CreateNode(ctx context.Context, fields NodeFields) (Node, error)
 	if err != nil {
 		return Node{}, err
 	}
-	_, err = s.ExecContext(ctx, `INSERT INTO nodes (id, token, name, role, region, tags, override_host, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, n.ID, n.Token, n.Name, n.Role, n.Region, n.Tags, n.OverrideHost, n.CreatedAt)
+	_, err = s.ExecContext(ctx, `INSERT INTO nodes (id, token, name, role, region, tags, override_host, nat_mode, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, n.ID, n.Token, n.Name, n.Role, n.Region, n.Tags, n.OverrideHost, n.NATMode, n.CreatedAt)
 	return n, err
 }
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	err := row.Scan(&n.ID, &n.Token, &n.Name, &n.Role, &n.Region, &n.Tags,
-		&n.PublicIPv4, &n.PublicIPv6, &n.LocalIPv4, &n.Arch, &n.OverrideHost, &n.CreatedAt,
+		&n.PublicIPv4, &n.PublicIPv6, &n.LocalIPv4, &n.NATMode, &n.Arch, &n.OverrideHost, &n.CreatedAt,
 		&n.MachineID, &n.CountryCode, &n.Country, &n.ISP)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
-	n.IsNAT = IsNAT(n.LocalIPv4, n.PublicIPv4)
+	n.IsNAT = ResolveNAT(n.NATMode, n.LocalIPv4, n.PublicIPv4)
 	return n, err
 }
 
@@ -156,8 +178,8 @@ func (s *Store) UpdateNode(ctx context.Context, id string, fields NodeFields) (N
 	if err := fields.normalize(); err != nil {
 		return Node{}, err
 	}
-	return scanNode(s.QueryRowContext(ctx, `UPDATE nodes SET name = ?, role = ?, region = ?, tags = ?, override_host = ?
-		WHERE id = ? RETURNING `+nodeColumns, fields.Name, fields.Role, fields.Region, fields.Tags, fields.OverrideHost, id))
+	return scanNode(s.QueryRowContext(ctx, `UPDATE nodes SET name = ?, role = ?, region = ?, tags = ?, override_host = ?, nat_mode = ?
+		WHERE id = ? RETURNING `+nodeColumns, fields.Name, fields.Role, fields.Region, fields.Tags, fields.OverrideHost, fields.NATMode, id))
 }
 
 func (s *Store) UpdateRegistration(ctx context.Context, id, token, arch, ipv4, ipv6, localIPv4 string) error {

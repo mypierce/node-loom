@@ -70,6 +70,10 @@ func TestNodeCRUDAndSchema(t *testing.T) {
 	if IsNAT("203.0.113.5", "203.0.113.5") || !IsNAT("192.168.1.5", "203.0.113.5") || !IsNAT("100.64.1.2", "") || IsNAT("", "203.0.113.5") {
 		t.Fatal("unexpected IsNAT classification")
 	}
+	direct, err := store.UpdateNode(ctx, first.ID, NodeFields{Name: "Seoul 2", Role: "line", OverrideHost: "probe.example", NATMode: "direct"})
+	if err != nil || direct.IsNAT || direct.NATMode != "direct" {
+		t.Fatalf("expected direct nat_mode override to clear IsNAT, got %+v, %v", direct, err)
+	}
 
 	const insertInbound = `INSERT INTO inbounds (id, node_id, name, protocol, listen_port, config_json, created_at)
 		VALUES (?, ?, 'test', 'trojan', 443, '{}', 1)`

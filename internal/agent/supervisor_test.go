@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -324,5 +325,29 @@ func TestSupervisorIdleSingboxWithoutBinary(t *testing.T) {
 	active.Version = proto.ConfigVersion(active)
 	if err := s.Apply(t.Context(), active); err == nil || !strings.Contains(err.Error(), "missing-sing-box") {
 		t.Fatalf("expected active sing-box config to fail when binary is missing, got: %v", err)
+	}
+}
+
+func TestExtractListenPortsAndEnsurePorts(t *testing.T) {
+	sbPorts := extractSingboxPorts([]byte(`{"inbounds":[{"listen_port":23451},{"listen_port":443}]}`))
+	if len(sbPorts) != 2 || sbPorts[0] != 23451 || sbPorts[1] != 443 {
+		t.Fatalf("unexpected singbox ports: %v", sbPorts)
+	}
+	realmPorts := extractRealmPorts([]byte("[[endpoints]]\nlisten = \"[::]:30443\"\nremote = \"1.2.3.4:443\"\n"))
+	if len(realmPorts) != 1 || realmPorts[0] != 30443 {
+		t.Fatalf("unexpected realm ports: %v", realmPorts)
+	}
+	var opened []int
+	s := &Supervisor{
+		openedPorts: make(map[int]bool),
+		openPort: func(_ context.Context, port int) error {
+			opened = append(opened, port)
+			return nil
+		},
+	}
+	s.ensurePorts(t.Context(), []int{23451, 30443})
+	s.ensurePorts(t.Context(), []int{23451, 30443})
+	if len(opened) != 2 || opened[0] != 23451 || opened[1] != 30443 {
+		t.Fatalf("expected deduplicated port openings, got %v", opened)
 	}
 }

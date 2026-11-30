@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,15 +39,17 @@ type SupervisorOptions struct {
 }
 
 type Supervisor struct {
-	mu      sync.Mutex
-	singbox service
-	realm   service
-	pings   atomic.Pointer[proto.ApplyConfig]
-	lock    *os.File
-	tempDir bool
-	closed  bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	mu          sync.Mutex
+	singbox     service
+	realm       service
+	pings       atomic.Pointer[proto.ApplyConfig]
+	openedPorts map[int]bool
+	openPort    func(context.Context, int) error
+	lock        *os.File
+	tempDir     bool
+	closed      bool
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 type service struct {
@@ -100,7 +104,9 @@ func NewSupervisor(options SupervisorOptions) (*Supervisor, error) {
 			args: []string{"run", "-c", singboxPath}},
 		realm: service{name: "realm", configPath: realmPath, binary: options.RealmBin,
 			args: []string{"-c", realmPath}},
-		lock: lock, tempDir: tempDir, cancel: cancel, done: make(chan struct{}),
+		openedPorts: make(map[int]bool),
+		openPort:    openFirewallPort,
+		lock:        lock, tempDir: tempDir, cancel: cancel, done: make(chan struct{}),
 	}
 	for _, runtime := range []*service{&s.singbox, &s.realm} {
 		config, err := os.ReadFile(runtime.configPath)
@@ -150,7 +156,71 @@ func (s *Supervisor) Apply(ctx context.Context, config proto.ApplyConfig) error 
 		stopRealm = s.realm.stop
 	}
 	singboxErr := s.singbox.applySingbox(ctx, config.SingboxConfig, stopRealm)
-	return errors.Join(singboxErr, s.realm.applyRealm(realmConfig))
+	if singboxErr == nil {
+		s.ensurePorts(ctx, extractSingboxPorts(config.SingboxConfig))
+	}
+	realmErr := s.realm.applyRealm(realmConfig)
+	if realmErr == nil {
+		s.ensurePorts(ctx, extractRealmPorts(realmConfig))
+	}
+	return errors.Join(singboxErr, realmErr)
+}
+
+func (s *Supervisor) ensurePorts(ctx context.Context, ports []int) {
+	if s.openPort == nil {
+		return
+	}
+	for _, port := range ports {
+		if s.openedPorts[port] {
+			continue
+		}
+		if err := s.openPort(ctx, port); err != nil {
+			slog.Warn("open firewall port", "port", port, "error", err)
+			continue
+		}
+		s.openedPorts[port] = true
+	}
+}
+
+func extractSingboxPorts(config []byte) []int {
+	var parsed struct {
+		Inbounds []struct {
+			ListenPort int `json:"listen_port"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(config, &parsed); err != nil {
+		return nil
+	}
+	ports := make([]int, 0, len(parsed.Inbounds))
+	for _, inbound := range parsed.Inbounds {
+		if inbound.ListenPort > 0 && inbound.ListenPort <= 65535 {
+			ports = append(ports, inbound.ListenPort)
+		}
+	}
+	return ports
+}
+
+func extractRealmPorts(config []byte) []int {
+	var ports []int
+	for _, line := range strings.Split(string(config), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "listen") {
+			continue
+		}
+		_, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		value = strings.Trim(strings.TrimSpace(value), `"'`)
+		_, portStr, err := net.SplitHostPort(value)
+		if err != nil {
+			continue
+		}
+		if port, err := strconv.Atoi(portStr); err == nil && port > 0 && port <= 65535 {
+			ports = append(ports, port)
+		}
+	}
+	return ports
 }
 
 func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall func() error) error {

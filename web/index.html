@@ -440,6 +440,13 @@
       <label class="block">标签
         <input x-model="form.tags" class="field" placeholder="使用逗号分隔" maxlength="512">
       </label>
+      <label class="block">网络类型
+        <select x-model="form.nat_mode" class="field">
+          <option value="">自动判断（对比本机与公网 IPv4）</option>
+          <option value="direct">独立公网 IP（云主机 1:1 映射 / 非 NAT）</option>
+          <option value="nat">NAT 小鸡（共享端口）</option>
+        </select>
+      </label>
       <label class="block">连接地址覆盖
         <input x-model="form.override_host" class="field" placeholder="可选，域名或 IP" maxlength="255">
       </label>
@@ -1066,7 +1073,7 @@
         edit(node = null) {
           this.target = node;
           this.form = { name: node?.name || '', role: node?.role || 'both', region: node?.region || '',
-            tags: node?.tags || '', override_host: node?.override_host || '' };
+            tags: node?.tags || '', override_host: node?.override_host || '', nat_mode: node?.nat_mode || '' };
           this.show('edit');
         },
         save() {
@@ -1599,6 +1606,7 @@
             'not found': '资源已删除或不存在。',
             'node name is required': '请输入主机名称。',
             'role must be line, landing, or both': '请选择有效角色。',
+            'nat_mode must be auto, direct, or nat': '请选择有效的网络类型。',
             'inbound name is required': '请输入入站名称。',
             'listen_port must be between 1 and 65535': '监听端口必须在 1–65535 之间。',
             'listen_port already in use on this node': '该主机的入站或 Realm 链路已占用此端口。',
