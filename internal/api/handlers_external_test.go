@@ -149,7 +149,7 @@ func TestExternalFetchLimitsAndPublicAddresses(t *testing.T) {
 			t.Errorf("accepted nonpublic address %s", address)
 		}
 	}
-	for _, address := range []string{"8.8.8.8", "2606:4700:4700::1111"} {
+	for _, address := range []string{"8.8.8.8", "198.18.0.2", "2606:4700:4700::1111"} {
 		if !publicExternalIP(netip.MustParseAddr(address)) {
 			t.Errorf("rejected public address %s", address)
 		}

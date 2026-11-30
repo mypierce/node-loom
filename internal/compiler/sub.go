@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -12,6 +13,23 @@ import (
 
 	"pulse-relay/internal/db"
 )
+
+var ErrRouteExportUnavailable = errors.New("route has no exportable endpoint")
+
+type RouteExport struct {
+	RouteID string            `json:"route_id"`
+	Name    string            `json:"name"`
+	Mode    string            `json:"mode"`
+	Enabled bool              `json:"enabled"`
+	Links   []RouteExportLink `json:"links"`
+	Clash   string            `json:"clash"`
+}
+
+type RouteExportLink struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	URI     string `json:"uri,omitempty"`
+}
 
 const (
 	selectGroup = "节点选择"
@@ -346,6 +364,55 @@ func CompileURISubscription(inputs db.SubscriptionInputs) ([]byte, SubscriptionM
 		links = append(links, link)
 	}
 	return []byte(base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n")))), meta, nil
+}
+
+// CompileRouteExport builds individual share links and a single-route Clash profile.
+func CompileRouteExport(inputs db.SubscriptionInputs, routeID string) (RouteExport, error) {
+	var selected db.Route
+	found := false
+	for _, route := range inputs.Routes {
+		if route.ID == routeID {
+			selected = route
+			found = true
+			break
+		}
+	}
+	if !found {
+		return RouteExport{}, db.ErrNotFound
+	}
+	enabled := selected.Enabled
+	selected.Enabled = true
+	single := inputs
+	single.Routes = []db.Route{selected}
+
+	routes, _ := subscriptionRoutes(single)
+	if len(routes) == 0 {
+		return RouteExport{}, ErrRouteExportUnavailable
+	}
+	links := make([]RouteExportLink, 0, len(routes))
+	for _, route := range routes {
+		item := RouteExportLink{Name: route.Name, Address: route.Address}
+		if route.URI {
+			uri, err := shareLink(route.Name, route.endpoint)
+			if err != nil {
+				return RouteExport{}, fmt.Errorf("route %q: %w", route.Name, err)
+			}
+			item.URI = uri
+		}
+		links = append(links, item)
+	}
+	clashYAML, err := CompileClashSubscription(single)
+	if err != nil {
+		return RouteExport{}, err
+	}
+	return RouteExport{
+		RouteID: selected.ID,
+		Name:    selected.Name,
+		Mode:    selected.Mode,
+		Enabled: enabled,
+		Links:   links,
+		Clash:   string(clashYAML),
+	}, nil
 }
 
 func shareLink(name string, endpoint subscriptionEndpoint) (string, error) {

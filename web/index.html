@@ -225,6 +225,7 @@
                   :class="routeLatency(route).endsWith(' ms') ? 'online' : 'muted'"></dd>
             </dl>
             <div class="flex flex-wrap gap-2 lg:col-start-4">
+              <button class="button" type="button" :disabled="busy" @click="exportRoute(route)">导出链接</button>
               <button class="button" type="button" :disabled="busy" @click="editRoute(route)">编辑</button>
               <button class="button" type="button" :disabled="busy" @click="toggleRoute(route)" x-text="route.enabled ? '停用' : '启用'"></button>
               <button class="button danger" type="button" :disabled="busy" @click="routeToDelete = route; show('route-remove')">删除</button>
@@ -377,7 +378,7 @@
     </section>
   </main>
 
-  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit', 'external-import'].includes(mode) && 'services-dialog'"
+  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit', 'route-export', 'external-import'].includes(mode) && 'services-dialog'"
           @cancel.prevent="close" @close="mode = ''; password = ''; passkeyName = ''; setup = null; clearServices(); clearRouteDraft(); clearExternalDraft()">
     <div class="flex items-center justify-between gap-3">
       <h2 id="dialog-title" class="text-xl font-semibold" x-text="dialogTitle"></h2>
@@ -699,6 +700,40 @@
       <button class="button primary" type="submit" :disabled="busy">添加订阅源</button>
     </form>
 
+    <div x-show="mode === 'route-export'" class="mt-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p class="wrap font-semibold" x-text="routeExport?.name"></p>
+          <p class="muted text-xs" x-show="routeExport && !routeExport.enabled">该链路当前已停用，以下为当前配置的导出预览。</p>
+        </div>
+        <button class="button primary" type="button" x-show="routeExport?.links?.filter(link => link.uri).length > 1"
+                @click="copyRouteText(routeExport.links.map(link => link.uri).filter(Boolean).join('\n'))">复制全部链接</button>
+      </div>
+      <div class="space-y-3">
+        <template x-for="link in routeExport?.links || []" :key="link.name + '@' + link.address">
+          <div class="rule space-y-2 pt-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span class="font-semibold" x-text="link.name"></span>
+              <span class="mono muted text-xs" x-text="link.address"></span>
+            </div>
+            <div x-show="link.uri" class="flex items-end gap-2">
+              <input class="field mono min-w-0" type="text" readonly :value="link.uri" @focus="$event.target.select()">
+              <button class="button shrink-0" type="button" @click="copyRouteText(link.uri)">复制</button>
+            </div>
+            <p x-show="!link.uri" class="muted text-xs">客户端链式 / SOCKS / HTTP 不支持单条分享链接，请复制下方 Clash / Mihomo 配置。</p>
+          </div>
+        </template>
+      </div>
+      <div class="rule space-y-2 pt-3" x-show="routeExport?.clash">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label for="route-clash-yaml" class="text-sm font-semibold">Clash / Mihomo YAML</label>
+          <button class="button" type="button" @click="copyRouteText(routeExport.clash)">复制 Clash 配置</button>
+        </div>
+        <textarea id="route-clash-yaml" class="field mono" rows="7" readonly :value="routeExport?.clash || ''"></textarea>
+      </div>
+      <p class="online text-sm" x-show="routeExportStatus" x-text="routeExportStatus" role="status"></p>
+    </div>
+
     <div x-show="mode === 'external-remove'" class="mt-5 space-y-3">
       <p class="wrap">确认删除 <strong x-text="externalToDelete?.name"></strong>？</p>
       <p class="muted text-sm" x-text="externalDeleteKind === 'source' ? '此订阅源的节点和关联链路会一并删除。' : '该节点的关联链路会一并删除。'"></p>
@@ -773,6 +808,7 @@
         serviceNode: null, inbounds: [], servicesLoaded: false, serviceView: 'list',
         draft: emptyInbound(), serviceToDelete: null,
         view: 'nodes', routes: [], routesLoaded: false, routeDraft: emptyRoute(), routeToDelete: null,
+        routeExport: null, routeExportStatus: '',
         routeInbounds: [], externalSources: [], externalNodes: [], externalLoaded: false,
         externalLinks: '', externalRole: 'landing', sourceDraft: emptyExternalSource(),
         externalStatus: '', externalPending: '', externalDeleteKind: '', externalToDelete: null,
@@ -791,7 +827,7 @@
         get dialogTitle() {
           return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', install: '安装命令',
             remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路',
-            'route-remove': '删除链路', 'external-import': '批量导入单节点', 'external-source': '添加订阅源',
+            'route-export': '导出节点链接', 'route-remove': '删除链路', 'external-import': '批量导入单节点', 'external-source': '添加订阅源',
             'external-remove': this.externalDeleteKind === 'source' ? '删除订阅源' : '删除外部节点', 'rotate-sub-token': '重置订阅密钥',
             enroll: '一键接入新主机', 'rotate-enroll-token': '重置接入密钥', passkeys: 'Passkey 管理' }[this.mode] || '';
         },
@@ -1395,6 +1431,24 @@
             await this.refresh(true);
           }, '无法删除链路。');
         },
+        exportRoute(route) {
+          this.routeExport = null;
+          this.routeExportStatus = '';
+          this.show('route-export');
+          return this.action(async () => {
+            const exported = await this.request('/api/routes/' + route.id + '/export');
+            if (this.mode === 'route-export') this.routeExport = exported;
+          }, '无法导出节点链接。');
+        },
+        async copyRouteText(text) {
+          if (!text) return;
+          try {
+            await navigator.clipboard.writeText(text);
+            this.routeExportStatus = '已复制到剪贴板';
+          } catch {
+            this.routeExportStatus = '复制失败，请手动选中文本框复制';
+          }
+        },
         routeEndpointLabel(route, side) {
           const port = route[side + '_port'];
           const external = route[side + '_type'] === 'external';
@@ -1497,6 +1551,7 @@
             'route name is required': '请输入链路名称。',
             'panel_external_url must be an HTTP or HTTPS origin': '请输入 HTTP 或 HTTPS 地址，地址中无需填写路径。',
             'entry_inbound_id already used by an enabled direct or relay_singbox route': '该入口入站已被启用的直连或 sing-box 链路占用。',
+            'route has no exportable endpoint': '该链路尚未绑定可用的入口主机地址或落地端。',
           };
           return messages[error.message] || error.message;
         },

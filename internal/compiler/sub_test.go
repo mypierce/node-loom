@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"slices"
 	"strconv"
@@ -328,5 +329,14 @@ func TestDualStackSubscriptionExportsIPv4AndIPv6(t *testing.T) {
 	if len(lines) != 4 || !strings.Contains(lines[0], "@198.51.100.10:") || !strings.Contains(lines[1], "@[2001:db8::10]:") ||
 		!strings.Contains(lines[2], "@198.51.100.10:30443") || !strings.Contains(lines[3], "@[2001:db8::10]:30443") {
 		t.Fatalf("unexpected dual-stack share links: %v", lines)
+	}
+
+	exported, err := CompileRouteExport(inputs, "r-direct")
+	if err != nil || len(exported.Links) != 2 || !strings.Contains(exported.Links[0].URI, "@198.51.100.10:") ||
+		!strings.Contains(exported.Links[1].URI, "@[2001:db8::10]:") || !strings.Contains(exported.Clash, "双栈直连 · IPv6") {
+		t.Fatalf("unexpected single-route export: %+v, err=%v", exported, err)
+	}
+	if _, err := CompileRouteExport(inputs, "missing"); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing route, got %v", err)
 	}
 }

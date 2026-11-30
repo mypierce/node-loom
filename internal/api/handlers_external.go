@@ -321,6 +321,7 @@ func externalHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: externalTimeout,
 		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
 			DialContext:     dialPublicExternal,
 			IdleConnTimeout: 30 * time.Second,
 			MaxIdleConns:    8,
@@ -342,7 +343,7 @@ var specialExternalNetworks = []netip.Prefix{
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
+	// Leave 198.18.0.0/15 allowed so Clash/Mihomo/Surge TUN Fake-IP DNS works.
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),

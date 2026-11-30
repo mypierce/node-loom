@@ -107,6 +107,21 @@ func TestSubscriptionAPIAndTokenRotation(t *testing.T) {
 	if cleared.PanelExternalURL != "" || cleared.SubToken != rotated.SubToken {
 		t.Fatalf("cleared settings = %+v", cleared)
 	}
+
+	routes := decodeBody[[]db.RouteTopology](t, doRequest(t, panel, "GET", "/api/routes", "", session, 200))
+	var directID string
+	for _, route := range routes {
+		if route.Mode == db.Direct {
+			directID = route.ID
+		}
+	}
+	doRequest(t, panel, "GET", "/api/routes/"+directID+"/export", "", nil, 401).Body.Close()
+	doRequest(t, panel, "GET", "/api/routes/missing/export", "", session, 404).Body.Close()
+	exported := decodeBody[compiler.RouteExport](t, doRequest(t, panel, "GET", "/api/routes/"+directID+"/export", "", session, 200))
+	if exported.RouteID != directID || len(exported.Links) != 1 || !strings.HasPrefix(exported.Links[0].URI, "ss://") ||
+		!strings.Contains(exported.Clash, "Direct") {
+		t.Fatalf("unexpected route export response: %+v", exported)
+	}
 }
 
 func readResponse(t *testing.T, response *http.Response) []byte {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/subtle"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -66,4 +67,27 @@ func (s *server) subscriptionPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, compiler.PreviewSubscription(inputs))
+}
+
+func (s *server) exportRoute(w http.ResponseWriter, r *http.Request) {
+	inputs, err := s.store.SubscriptionInputs(r.Context())
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	exported, err := compiler.CompileRouteExport(inputs, r.PathValue("id"))
+	if errors.Is(err, db.ErrNotFound) {
+		handleDBError(w, err)
+		return
+	}
+	if errors.Is(err, compiler.ErrRouteExportUnavailable) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		slog.Error("export route", "route_id", r.PathValue("id"), "error", err)
+		writeError(w, http.StatusInternalServerError, "route export failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, exported)
 }
