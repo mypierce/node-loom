@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -153,6 +154,19 @@ func (s *Supervisor) Apply(ctx context.Context, config proto.ApplyConfig) error 
 }
 
 func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall func() error) error {
+	if singboxIdle(config) {
+		if bytes.Equal(config, s.config) && !s.running() {
+			return nil
+		}
+		if err := s.stop(); err != nil {
+			return err
+		}
+		if err := os.Remove(s.configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove idle sing-box config: %w", err)
+		}
+		s.config = bytes.Clone(config)
+		return nil
+	}
 	if bytes.Equal(config, s.config) && s.running() {
 		return nil
 	}
@@ -169,7 +183,7 @@ func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall
 	}
 
 	backup := ""
-	if len(s.config) != 0 {
+	if len(s.config) != 0 && !singboxIdle(s.config) {
 		backup = path + ".previous"
 		if err := os.Link(s.configPath, backup); err != nil {
 			return fmt.Errorf("back up previous sing-box config: %w", err)
@@ -351,10 +365,24 @@ func (s *service) rollback(backup string) error {
 }
 
 func (s *service) ensureRunning() error {
-	if len(s.config) == 0 || s.running() {
+	if len(s.config) == 0 || s.running() || (s.name == "sing-box" && singboxIdle(s.config)) {
 		return nil
 	}
 	return s.start()
+}
+
+func singboxIdle(config []byte) bool {
+	var parsed struct {
+		Inbounds json.RawMessage `json:"inbounds"`
+	}
+	if err := json.Unmarshal(config, &parsed); err != nil || len(parsed.Inbounds) == 0 {
+		return false
+	}
+	var inbounds []json.RawMessage
+	if err := json.Unmarshal(parsed.Inbounds, &inbounds); err != nil {
+		return false
+	}
+	return len(inbounds) == 0
 }
 
 func (s *Supervisor) watch(ctx context.Context) {

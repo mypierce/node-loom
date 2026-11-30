@@ -294,3 +294,35 @@ printf '%s' "$$" > "$2.ready"
 		t.Fatalf("stopped Realm left a configuration to be picked up on restart: %v", err)
 	}
 }
+
+func TestSupervisorIdleSingboxWithoutBinary(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewSupervisor(SupervisorOptions{
+		StateDir:   dir,
+		SingboxBin: filepath.Join(dir, "missing-sing-box"),
+		RealmBin:   filepath.Join(dir, "missing-realm"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	idle := proto.ApplyConfig{
+		SingboxConfig: json.RawMessage(`{"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}`),
+	}
+	idle.Version = proto.ConfigVersion(idle)
+	if err := s.Apply(t.Context(), idle); err != nil {
+		t.Fatalf("expected idle sing-box config without binary to succeed, got: %v", err)
+	}
+	if s.singbox.running() {
+		t.Fatal("idle sing-box should not be running")
+	}
+
+	active := proto.ApplyConfig{
+		SingboxConfig: json.RawMessage(`{"inbounds":[{"type":"socks","tag":"in-1","listen":"::","listen_port":1080}]}`),
+	}
+	active.Version = proto.ConfigVersion(active)
+	if err := s.Apply(t.Context(), active); err == nil || !strings.Contains(err.Error(), "missing-sing-box") {
+		t.Fatalf("expected active sing-box config to fail when binary is missing, got: %v", err)
+	}
+}

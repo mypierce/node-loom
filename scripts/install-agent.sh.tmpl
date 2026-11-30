@@ -96,7 +96,8 @@ main() {
 
     if curl --proto '=http,https' --proto-redir '=http,https' -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
         install -d -m 0755 /usr/local/bin
-        install -m 0755 "$work_dir/agent" "$agent_path"
+        install -m 0755 "$work_dir/agent" "${agent_path}.new"
+        mv -f "${agent_path}.new" "$agent_path"
     elif [[ ! -x "$agent_path" ]]; then
         printf 'Place nodeloom-agent-linux-%s in the panel dist/ directory, or install it as %s on this host.\n' "$arch" "$agent_path" >&2
         return 1
@@ -203,7 +204,7 @@ if [ "\${1:-}" = "--foreground" ]; then
     . "${env_file}"
     set +a
     child_pid=""
-    trap '[ -n "\$child_pid" ] && kill "\$child_pid" 2>/dev/null || true; exit 0' TERM INT
+    trap '[ -n "\$child_pid" ] && kill "\$child_pid" 2>/dev/null || true; [ -n "\$child_pid" ] && wait "\$child_pid" 2>/dev/null || true; exit 0' TERM INT
     while true; do
         "${bin_path}" --state-dir "${state_dir}" </dev/null >> "\$logfile" 2>&1 &
         child_pid=\$!
@@ -215,7 +216,11 @@ if [ -f "\$pidfile" ]; then
     old_pid=\$(cat "\$pidfile" 2>/dev/null || true)
     if [ -n "\$old_pid" ] && kill -0 "\$old_pid" 2>/dev/null; then
         kill "\$old_pid" 2>/dev/null || true
-        sleep 1
+        tries=0
+        while kill -0 "\$old_pid" 2>/dev/null && [ "\$tries" -lt 10 ]; do
+            sleep 1
+            tries=\$((tries + 1))
+        done
     fi
 fi
 nohup "${daemon_path}" --foreground </dev/null >/dev/null 2>&1 &
