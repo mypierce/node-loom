@@ -20,16 +20,30 @@ import (
 
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
-	path := flag.String("db", "pulserelay.db", "SQLite database file")
+	path := flag.String("db", "nodeloom.db", "SQLite database file")
 	secureCookie := flag.Bool("secure-cookie", false, "mark session cookies Secure when using an HTTPS reverse proxy")
 	flag.Parse()
 
+	dbPath := resolveLegacyDBPath(*path)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *addr, *path, *secureCookie); err != nil {
+	if err := run(ctx, *addr, dbPath, *secureCookie); err != nil {
 		slog.Error("server failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+func resolveLegacyDBPath(path string) string {
+	if path != "/data/nodeloom.db" {
+		return path
+	}
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	if _, err := os.Stat("/data/pulserelay.db"); err == nil {
+		return "/data/pulserelay.db"
+	}
+	return path
 }
 
 func run(ctx context.Context, address, path string, secureCookie bool) error {

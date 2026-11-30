@@ -5,15 +5,21 @@ set -euo pipefail
 enroll() {
     local panel=$1 arch=$2 work_dir=$3
     local payload={{shellQuote .EnrollJSON}}
-    local machine_file=/etc/pulserelay/machine-id machine_id hostname ipv4 ipv6 response
+    local machine_file=/etc/nodeloom/machine-id legacy_machine_file=/etc/pulserelay/machine-id
+    local machine_id hostname ipv4 ipv6 response
     local token_pattern='"node_token"[[:space:]]*:[[:space:]]*"([A-Z2-7]+)"'
 
     if [[ ! -e "$machine_file" ]]; then
         local candidate='' staged
-        if [[ -r /etc/machine-id ]]; then
+        if [[ -r "$legacy_machine_file" ]]; then
+            candidate=$(cat "$legacy_machine_file")
+        elif [[ -r /etc/machine-id ]]; then
             candidate=$(cat /etc/machine-id)
         fi
-        if [[ ! "$candidate" =~ ^[a-fA-F0-9]{32}$ ]]; then
+        if [[ ! "$candidate" =~ ^[a-fA-F0-9]{32}$ && ! "$candidate" =~ ^[a-zA-Z0-9_-]{1,128}$ ]]; then
+            candidate=''
+        fi
+        if [[ -z "$candidate" ]]; then
             candidate=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || od -An -tx1 -N16 /dev/urandom | tr -d ' \n') || return 1
         fi
         staged=$(mktemp "${machine_file}.XXXXXX") || return 1
@@ -27,7 +33,7 @@ enroll() {
     fi
     machine_id=$(cat "$machine_file") || return 1
     if [[ ! "$machine_id" =~ ^[a-zA-Z0-9_-]{1,128}$ ]]; then
-        printf '%s\n' 'Invalid /etc/pulserelay/machine-id.' >&2
+        printf '%s\n' 'Invalid /etc/nodeloom/machine-id.' >&2
         return 1
     fi
 
@@ -50,7 +56,7 @@ enroll() {
         curl --proto '=http,https' -fsS --max-time 15 -H 'Content-Type: application/json' \
             --data-binary @- "$panel/api/agent/enroll") || return 1
     if [[ ! "$response" =~ $token_pattern ]]; then
-        printf '%s\n' 'PulseRelay did not return a valid node token.' >&2
+        printf '%s\n' 'Node-Loom did not return a valid node token.' >&2
         return 1
     fi
     printf '%s' "${BASH_REMATCH[1]}"
@@ -60,12 +66,12 @@ enroll() {
 main() {
     local panel={{shellQuote .PanelURL}}
     local token={{shellQuote .NodeToken}}
-    local arch agent_path=/usr/local/bin/pulserelay-agent
-    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    local arch agent_path=/usr/local/bin/nodeloom-agent
+    export PATH="/usr/local/sbin:/usr/local/bin:${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
     umask 077
 
     if [[ "$(uname -s)" != Linux ]]; then
-        printf '%s\n' 'PulseRelay Agent installation requires Linux.' >&2
+        printf '%s\n' 'Node-Loom Agent installation requires Linux.' >&2
         return 1
     fi
     if [[ "$EUID" -ne 0 ]]; then
@@ -92,43 +98,44 @@ main() {
         install -d -m 0755 /usr/local/bin
         install -m 0755 "$work_dir/agent" "$agent_path"
     elif [[ ! -x "$agent_path" ]]; then
-        printf 'Place pulserelay-agent-linux-%s in the panel dist/ directory, or install it as %s on this host.\n' "$arch" "$agent_path" >&2
+        printf 'Place nodeloom-agent-linux-%s in the panel dist/ directory, or install it as %s on this host.\n' "$arch" "$agent_path" >&2
         return 1
     fi
 
-    install -d -m 0700 /etc/pulserelay
+    install -d -m 0700 /etc/nodeloom
 {{if .EnrollJSON -}}
     if ! token=$(enroll "$panel" "$arch" "$work_dir"); then
-        printf '%s\n' 'PulseRelay Agent enrollment failed.' >&2
+        printf '%s\n' 'Node-Loom Agent enrollment failed.' >&2
         return 1
     fi
 {{end -}}
-    printf 'PULSERELAY_SERVER=%s\nPULSERELAY_NODE_TOKEN=%s\n' "$panel" "$token" > "$work_dir/agent.env"
-    install -m 0600 "$work_dir/agent.env" /etc/pulserelay/agent.env
+    printf 'NODELOOM_SERVER=%s\nNODELOOM_NODE_TOKEN=%s\n' "$panel" "$token" > "$work_dir/agent.env"
+    install -m 0600 "$work_dir/agent.env" /etc/nodeloom/agent.env
     install_service "$work_dir"
 }
 
 install_service() {
     local work_dir=$1
-    local root=${PULSERELAY_ROOT:-}
-    local bin_path=${PULSERELAY_BIN_PATH:-/usr/local/bin/pulserelay-agent}
-    local env_file="${root}/etc/pulserelay/agent.env"
-    local state_dir="${root}/var/lib/pulserelay"
+    local root=${NODELOOM_ROOT:-${PULSERELAY_ROOT:-}}
+    local bin_path=${NODELOOM_BIN_PATH:-${PULSERELAY_BIN_PATH:-/usr/local/bin/nodeloom-agent}}
+    local env_file="${root}/etc/nodeloom/agent.env"
+    local state_dir="${root}/var/lib/nodeloom"
     local run_dir="${root}/run"
     local log_dir="${root}/var/log"
     install -d -m 0700 "${state_dir}"
+    cleanup_legacy_service "${root}"
 
     if command -v systemctl >/dev/null && [[ -d "${root}/run/systemd/system" ]]; then
-        cat > "$work_dir/pulserelay-agent.service" <<'UNIT'
+        cat > "$work_dir/nodeloom-agent.service" <<'UNIT'
 [Unit]
-Description=PulseRelay Agent
+Description=Node-Loom Agent
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-EnvironmentFile=/etc/pulserelay/agent.env
-ExecStart=/usr/local/bin/pulserelay-agent --state-dir /var/lib/pulserelay
+EnvironmentFile=/etc/nodeloom/agent.env
+ExecStart=/usr/local/bin/nodeloom-agent --state-dir /var/lib/nodeloom
 Restart=on-failure
 RestartSec=5s
 
@@ -136,33 +143,36 @@ RestartSec=5s
 WantedBy=multi-user.target
 UNIT
         install -d -m 0755 "${root}/etc/systemd/system"
-        install -m 0644 "$work_dir/pulserelay-agent.service" "${root}/etc/systemd/system/pulserelay-agent.service"
+        install -m 0644 "$work_dir/nodeloom-agent.service" "${root}/etc/systemd/system/nodeloom-agent.service"
         systemctl daemon-reload
-        systemctl enable pulserelay-agent.service
-        systemctl restart pulserelay-agent.service
-        printf '%s\n' 'PulseRelay Agent installed and started (systemd).'
+        systemctl enable nodeloom-agent.service
+        systemctl restart nodeloom-agent.service
+        printf '%s\n' 'Node-Loom Agent installed and started (systemd).'
         return 0
     fi
 
     if command -v rc-service >/dev/null && command -v rc-update >/dev/null; then
-        cat > "$work_dir/pulserelay-agent.openrc" <<OPENRC
+        cat > "$work_dir/nodeloom-agent.openrc" <<OPENRC
 #!/sbin/openrc-run
 
-name="pulserelay-agent"
-description="PulseRelay Agent"
+name="nodeloom-agent"
+description="Node-Loom Agent"
 command="${bin_path}"
 command_args="--state-dir ${state_dir}"
 command_background=true
-pidfile="${run_dir}/pulserelay-agent.pid"
-output_log="${log_dir}/pulserelay-agent.log"
-error_log="${log_dir}/pulserelay-agent.log"
+pidfile="${run_dir}/nodeloom-agent.pid"
+output_log="${log_dir}/nodeloom-agent.log"
+error_log="${log_dir}/nodeloom-agent.log"
 
 depend() {
     need net
 }
 
 start_pre() {
-    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    case ":\${PATH:-}:" in
+        *:/usr/local/bin:*) ;;
+        *) export PATH="/usr/local/sbin:/usr/local/bin:\${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}" ;;
+    esac
     if [ -f "${env_file}" ]; then
         set -a
         . "${env_file}"
@@ -171,20 +181,23 @@ start_pre() {
 }
 OPENRC
         install -d -m 0755 "${root}/etc/init.d" "${run_dir}" "${log_dir}"
-        install -m 0755 "$work_dir/pulserelay-agent.openrc" "${root}/etc/init.d/pulserelay-agent"
-        rc-update add pulserelay-agent default
-        rc-service pulserelay-agent restart
-        printf '%s\n' 'PulseRelay Agent installed and started (OpenRC).'
+        install -m 0755 "$work_dir/nodeloom-agent.openrc" "${root}/etc/init.d/nodeloom-agent"
+        rc-update add nodeloom-agent default
+        rc-service nodeloom-agent restart
+        printf '%s\n' 'Node-Loom Agent installed and started (OpenRC).'
         return 0
     fi
 
-    local daemon_path="${root}/usr/local/bin/pulserelay-agent-daemon"
-    cat > "$work_dir/pulserelay-agent-daemon" <<DAEMON
+    local daemon_path="${root}/usr/local/bin/nodeloom-agent-daemon"
+    cat > "$work_dir/nodeloom-agent-daemon" <<DAEMON
 #!/bin/sh
 set -eu
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-pidfile="${run_dir}/pulserelay-agent.pid"
-logfile="${log_dir}/pulserelay-agent.log"
+case ":\${PATH:-}:" in
+    *:/usr/local/bin:*) ;;
+    *) export PATH="/usr/local/sbin:/usr/local/bin:\${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}" ;;
+esac
+pidfile="${run_dir}/nodeloom-agent.pid"
+logfile="${log_dir}/nodeloom-agent.log"
 if [ "\${1:-}" = "--foreground" ]; then
     set -a
     . "${env_file}"
@@ -209,12 +222,33 @@ nohup "${daemon_path}" --foreground </dev/null >/dev/null 2>&1 &
 echo "\$!" > "\$pidfile"
 DAEMON
     install -d -m 0755 "${root}/usr/local/bin" "${run_dir}" "${log_dir}"
-    install -m 0755 "$work_dir/pulserelay-agent-daemon" "$daemon_path"
+    install -m 0755 "$work_dir/nodeloom-agent-daemon" "$daemon_path"
     if command -v crontab >/dev/null; then
         (crontab -l 2>/dev/null | grep -Fv "$daemon_path" || true; printf '@reboot %s\n' "$daemon_path") | crontab -
     fi
     "$daemon_path"
-    printf '%s\n' 'PulseRelay Agent installed and started (background daemon).'
+    printf '%s\n' 'Node-Loom Agent installed and started (background daemon).'
+}
+
+cleanup_legacy_service() {
+    local root=$1
+    if command -v systemctl >/dev/null && [[ -d "${root}/run/systemd/system" ]] && [[ -e "${root}/etc/systemd/system/pulserelay-agent.service" ]]; then
+        systemctl disable --now pulserelay-agent.service >/dev/null 2>&1 || true
+        rm -f -- "${root}/etc/systemd/system/pulserelay-agent.service"
+    fi
+    if command -v rc-service >/dev/null && [[ -e "${root}/etc/init.d/pulserelay-agent" ]]; then
+        rc-service pulserelay-agent stop >/dev/null 2>&1 || true
+        rc-update del pulserelay-agent default >/dev/null 2>&1 || true
+        rm -f -- "${root}/etc/init.d/pulserelay-agent"
+    fi
+    if [[ -f "${root}/run/pulserelay-agent.pid" ]]; then
+        local legacy_pid
+        legacy_pid=$(cat "${root}/run/pulserelay-agent.pid" 2>/dev/null || true)
+        if [[ -n "$legacy_pid" ]] && kill -0 "$legacy_pid" 2>/dev/null; then
+            kill "$legacy_pid" 2>/dev/null || true
+        fi
+        rm -f -- "${root}/run/pulserelay-agent.pid"
+    fi
 }
 
 main "$@"

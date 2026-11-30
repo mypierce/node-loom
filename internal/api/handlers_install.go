@@ -93,17 +93,22 @@ func (s *server) downloadAgent(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	filename := "pulserelay-agent-linux-" + arch
 	dist, err := os.OpenRoot("dist")
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer dist.Close()
+	filename := "nodeloom-agent-linux-" + arch
 	info, err := dist.Stat(filename)
 	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
+		legacy := "pulserelay-agent-linux-" + arch
+		if legacyInfo, legacyErr := dist.Stat(legacy); legacyErr == nil && legacyInfo.Mode().IsRegular() {
+			filename, info = legacy, legacyInfo
+		} else {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	file, err := dist.Open(filename)
 	if err != nil {

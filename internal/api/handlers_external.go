@@ -282,9 +282,9 @@ func fetchExternalSubscription(ctx context.Context, client *http.Client, source 
 	if err != nil || !validExternalURL(req.URL) {
 		return nil, subscriptionFetchError{"invalid HTTP(S) subscription URL"}
 	}
-	req.Header.Set("User-Agent", "PulseRelay/1.0")
+	req.Header.Set("User-Agent", "Node-Loom/1.0")
 	if source.Format != "v2ray" {
-		req.Header.Set("User-Agent", "Clash.Meta (PulseRelay)")
+		req.Header.Set("User-Agent", "Clash.Meta (Node-Loom)")
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -23,7 +23,7 @@ type passkeyUser struct {
 
 func (u passkeyUser) WebAuthnID() []byte                         { return u.id }
 func (u passkeyUser) WebAuthnName() string                       { return "admin" }
-func (u passkeyUser) WebAuthnDisplayName() string                { return "PulseRelay Admin" }
+func (u passkeyUser) WebAuthnDisplayName() string                { return "Node-Loom Admin" }
 func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.credentials }
 
 type passkeyBeginResponse struct {

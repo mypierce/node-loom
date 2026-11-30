@@ -23,7 +23,7 @@ func TestExternalAPIRefreshAndAgentDelivery(t *testing.T) {
 	var feed atomic.Value
 	feed.Store("socks5://username:secret@exit.example.org:1080#External")
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("User-Agent") != "Clash.Meta (PulseRelay)" {
+		if r.Header.Get("User-Agent") != "Clash.Meta (Node-Loom)" {
 			t.Error("missing Clash user agent")
 		}
 		fmt.Fprint(w, feed.Load().(string))

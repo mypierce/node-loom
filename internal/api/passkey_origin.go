@@ -84,7 +84,7 @@ func (s *server) passkeyRP(w http.ResponseWriter, r *http.Request) (*webauthn.We
 	}
 	timeout := webauthn.TimeoutConfig{Timeout: passkeyChallengeTTL, Enforce: true}
 	rp, err := webauthn.New(&webauthn.Config{
-		RPID: rpID, RPDisplayName: "PulseRelay", RPOrigins: []string{origin},
+		RPID: rpID, RPDisplayName: "Node-Loom", RPOrigins: []string{origin},
 		AttestationPreference: protocol.PreferNoAttestation,
 		AuthenticatorSelection: protocol.AuthenticatorSelection{
 			ResidentKey:      protocol.ResidentKeyRequirementRequired,

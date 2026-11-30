@@ -38,7 +38,7 @@ func Run(ctx context.Context, server, token, name string, options SupervisorOpti
 	if name == "" {
 		name, _ = os.Hostname()
 		if name == "" {
-			name = "pulserelay-agent"
+			name = "nodeloom-agent"
 		}
 	}
 	supervisor, err := NewSupervisor(options)

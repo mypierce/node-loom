@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	sessionCookie   = "pulserelay_session"
+	sessionCookie   = "nodeloom_session"
 	sessionDuration = 24 * time.Hour
 )
 

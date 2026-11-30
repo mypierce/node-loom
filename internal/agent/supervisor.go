@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	defaultStateDir = "/var/lib/pulserelay"
+	defaultStateDir = "/var/lib/nodeloom"
 	checkTimeout    = 8 * time.Second
 	startupGrace    = 400 * time.Millisecond
 	stopTimeout     = 5 * time.Second
@@ -78,7 +78,7 @@ func NewSupervisor(options SupervisorOptions) (*Supervisor, error) {
 	lock, err := lockStateDir(dir)
 	tempDir := false
 	if options.StateDir == "" && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS) || errors.Is(err, os.ErrNotExist)) {
-		dir, err = os.MkdirTemp(".", ".pulserelay-")
+		dir, err = os.MkdirTemp(".", ".nodeloom-")
 		if err != nil {
 			return nil, fmt.Errorf("create temporary state directory: %w", err)
 		}

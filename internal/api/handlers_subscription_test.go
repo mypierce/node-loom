@@ -86,7 +86,7 @@ func TestSubscriptionAPIAndTokenRotation(t *testing.T) {
 		t.Fatalf("Clash proxies = %+v", profile.Proxies)
 	}
 	response = doRequest(t, panel, "GET", path+"?target=v2ray", "", nil, 200)
-	if response.Header.Get("Content-Type") != "text/plain; charset=utf-8" || response.Header.Get("X-PulseRelay-Skipped-Count") != "1" {
+	if response.Header.Get("Content-Type") != "text/plain; charset=utf-8" || response.Header.Get("X-NodeLoom-Skipped-Count") != "1" {
 		t.Fatalf("URI headers = %v", response.Header)
 	}
 	decoded, err := base64.StdEncoding.DecodeString(string(readResponse(t, response)))

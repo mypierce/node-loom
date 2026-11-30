@@ -129,7 +129,10 @@ func (s *Store) initialize(ctx context.Context) error {
 		return err
 	}
 	if hash == "" {
-		password := os.Getenv("PULSERELAY_ADMIN_PASS")
+		password := os.Getenv("NODELOOM_ADMIN_PASS")
+		if password == "" {
+			password = os.Getenv("PULSERELAY_ADMIN_PASS")
+		}
 		if password == "" {
 			password = "admin"
 		}

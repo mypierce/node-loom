@@ -14,7 +14,7 @@
 
 ## Dockge 部署（推荐）
 
-在 Dockge 中新建 Stack，直接粘贴 [compose.yaml](compose.yaml)（记得修改 `PULSERELAY_ADMIN_PASS`）：
+在 Dockge 中新建 Stack，直接粘贴 [compose.yaml](compose.yaml)（记得修改 `NODELOOM_ADMIN_PASS`）：
 
 ```yaml
 services:
@@ -26,7 +26,7 @@ services:
       - "9420:8080"
     environment:
       - TZ=Asia/Shanghai
-      - PULSERELAY_ADMIN_PASS=change_me_please
+      - NODELOOM_ADMIN_PASS=change_me_please
     volumes:
       - ./data:/data
 ```

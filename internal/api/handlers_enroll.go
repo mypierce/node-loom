@@ -159,5 +159,5 @@ func defaultEnrollName(location db.NodeGeoIP, hostname string) string {
 	if hostname = strings.TrimSpace(hostname); hostname != "" {
 		return hostname
 	}
-	return "PulseRelay Agent"
+	return "Node-Loom Agent"
 }

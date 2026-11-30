@@ -47,10 +47,10 @@ func TestInstallAgentAuthenticationAndRendering(t *testing.T) {
 		"#!/usr/bin/env bash", "local panel='" + external + "'", "local token='" + node.Token + "'",
 		"x86_64|amd64) arch=amd64", "aarch64|arm64) arch=arm64", "$panel/dl/agent/$arch",
 		"command -v sing-box", "command -v realm", "install -m 0600",
-		"EnvironmentFile=/etc/pulserelay/agent.env", "PULSERELAY_NODE_TOKEN=%s",
-		"ExecStart=/usr/local/bin/pulserelay-agent --state-dir /var/lib/pulserelay",
-		"/etc/systemd/system/pulserelay-agent.service", "systemctl enable pulserelay-agent.service",
-		"systemctl restart pulserelay-agent.service",
+		"EnvironmentFile=/etc/nodeloom/agent.env", "NODELOOM_NODE_TOKEN=%s",
+		"ExecStart=/usr/local/bin/nodeloom-agent --state-dir /var/lib/nodeloom",
+		"/etc/systemd/system/nodeloom-agent.service", "systemctl enable nodeloom-agent.service",
+		"systemctl restart nodeloom-agent.service",
 	} {
 		if !bytes.Contains(body, []byte(part)) {
 			t.Errorf("installer is missing %q", part)
@@ -95,8 +95,8 @@ func TestEnrollmentInstaller(t *testing.T) {
 	body := readResponse(t, response)
 	for _, part := range []string{
 		"local panel='" + panel.URL + "'", `"enroll_token":"` + token + `"`, `"role":"landing"`,
-		"/etc/pulserelay/machine-id", "$panel/api/agent/enroll", `token=$(enroll "$panel" "$arch" "$work_dir")`,
-		"PULSERELAY_NODE_TOKEN=%s", "systemctl restart pulserelay-agent.service",
+		"/etc/nodeloom/machine-id", "$panel/api/agent/enroll", `token=$(enroll "$panel" "$arch" "$work_dir")`,
+		"NODELOOM_NODE_TOKEN=%s", "systemctl restart nodeloom-agent.service",
 	} {
 		if !bytes.Contains(body, []byte(part)) {
 			t.Errorf("enrollment installer is missing %q", part)
@@ -124,7 +124,7 @@ func TestEnrollmentInstaller(t *testing.T) {
 	}
 	function, _, _ := strings.Cut(string(body), "\nmain() {")
 	function = strings.NewReplacer(
-		"/etc/pulserelay/machine-id", "$TEST_ENROLL_DIR/machine-id",
+		"/etc/nodeloom/machine-id", "$TEST_ENROLL_DIR/machine-id",
 		"/etc/machine-id", "$TEST_ENROLL_DIR/system-machine-id",
 	).Replace(function)
 	function += `
@@ -165,7 +165,7 @@ func TestAgentDownloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
-		filename := "pulserelay-agent-linux-" + arch
+		filename := "nodeloom-agent-linux-" + arch
 		binary := []byte("agent binary for " + arch)
 		if err := os.WriteFile(filepath.Join("dist", filename), binary, 0o700); err != nil {
 			t.Fatal(err)
@@ -206,20 +206,31 @@ func TestInstallerServiceManagers(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing install_service helper in installer script")
 	}
-	installServiceScript := "install_service() {" + installServiceBody
+	installServiceBody, _, _ = strings.Cut(installServiceBody, "\nmain \"$@\"")
+	installServiceScript := "set -euo pipefail\ninstall_service() {" + installServiceBody
 
 	t.Run("openrc", func(t *testing.T) {
 		root := t.TempDir()
 		workDir := filepath.Join(root, "work")
 		mockBin := filepath.Join(root, "bin")
+		rcBin := filepath.Join(root, "usr/libexec/rc/bin")
 		logCalls := filepath.Join(root, "calls.log")
-		for _, dir := range []string{workDir, mockBin, filepath.Join(root, "etc/pulserelay")} {
+		for _, dir := range []string{workDir, mockBin, rcBin, filepath.Join(root, "etc/nodeloom"), filepath.Join(root, "etc/init.d")} {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(root, "etc/pulserelay/agent.env"), []byte("PULSERELAY_SERVER=https://example.test\nPULSERELAY_NODE_TOKEN=tok\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "etc/nodeloom/agent.env"), []byte("NODELOOM_SERVER=https://example.test\nNODELOOM_NODE_TOKEN=tok\n"), 0o600); err != nil {
 			t.Fatal(err)
+		}
+		// Seed legacy pulserelay-agent init script to verify cleanup.
+		if err := os.WriteFile(filepath.Join(root, "etc/init.d/pulserelay-agent"), []byte("#!/sbin/openrc-run\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, rcHelper := range []string{"ebegin", "eend"} {
+			if err := os.WriteFile(filepath.Join(rcBin, rcHelper), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}
 		// Include a stub systemctl without /run/systemd/system to ensure it falls back to OpenRC.
 		for _, tool := range []string{"systemctl", "rc-service", "rc-update"} {
@@ -231,16 +242,16 @@ func TestInstallerServiceManagers(t *testing.T) {
 
 		cmd := exec.CommandContext(t.Context(), bash, "-c", installServiceScript+"\ninstall_service \"$TEST_WORK_DIR\"")
 		cmd.Env = []string{
-			"PATH=" + mockBin + ":/usr/bin:/bin:/usr/sbin:/sbin",
-			"PULSERELAY_ROOT=" + root,
-			"PULSERELAY_BIN_PATH=" + filepath.Join(mockBin, "pulserelay-agent"),
+			"PATH=" + mockBin + ":" + rcBin + ":/usr/bin:/bin:/usr/sbin:/sbin",
+			"NODELOOM_ROOT=" + root,
+			"NODELOOM_BIN_PATH=" + filepath.Join(mockBin, "nodeloom-agent"),
 			"TEST_WORK_DIR=" + workDir,
 		}
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("openrc install_service failed: %v: %s", err, output)
 		}
 
-		initScript, err := os.ReadFile(filepath.Join(root, "etc/init.d/pulserelay-agent"))
+		initScript, err := os.ReadFile(filepath.Join(root, "etc/init.d/nodeloom-agent"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,6 +259,16 @@ func TestInstallerServiceManagers(t *testing.T) {
 			!strings.Contains(string(initScript), "agent.env") {
 			t.Fatalf("unexpected OpenRC script: %s", initScript)
 		}
+		if _, err := os.Stat(filepath.Join(root, "etc/init.d/pulserelay-agent")); !os.IsNotExist(err) {
+			t.Fatalf("legacy pulserelay-agent init script should be removed")
+		}
+		// Verify start_pre preserves OpenRC's rc/bin helpers (ebegin/eend) in PATH.
+		checkStartPre := exec.CommandContext(t.Context(), "/bin/sh", "-c", `. "$1"; start_pre; command -v ebegin && command -v eend && printf 'tok=%s\n' "$NODELOOM_NODE_TOKEN"`, "sh", filepath.Join(root, "etc/init.d/nodeloom-agent"))
+		checkStartPre.Env = []string{"PATH=" + rcBin + ":/usr/bin:/bin:/usr/sbin:/sbin"}
+		if out, err := checkStartPre.CombinedOutput(); err != nil || !strings.Contains(string(out), "tok=tok") {
+			t.Fatalf("OpenRC start_pre broke PATH or env loading: %v: %s", err, out)
+		}
+
 		calls, err := os.ReadFile(logCalls)
 		if err != nil {
 			t.Fatal(err)
@@ -255,8 +276,8 @@ func TestInstallerServiceManagers(t *testing.T) {
 		if strings.Contains(string(calls), "systemctl") {
 			t.Fatalf("should not call systemctl when /run/systemd/system is absent: %s", calls)
 		}
-		if !strings.Contains(string(calls), "rc-update add pulserelay-agent default") ||
-			!strings.Contains(string(calls), "rc-service pulserelay-agent restart") {
+		if !strings.Contains(string(calls), "rc-update add nodeloom-agent default") ||
+			!strings.Contains(string(calls), "rc-service nodeloom-agent restart") {
 			t.Fatalf("missing expected OpenRC calls: %s", calls)
 		}
 	})
@@ -266,16 +287,16 @@ func TestInstallerServiceManagers(t *testing.T) {
 		workDir := filepath.Join(root, "work")
 		mockBin := filepath.Join(root, "bin")
 		cronFile := filepath.Join(root, "crontab.txt")
-		for _, dir := range []string{workDir, mockBin, filepath.Join(root, "etc/pulserelay")} {
+		for _, dir := range []string{workDir, mockBin, filepath.Join(root, "etc/nodeloom")} {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(root, "etc/pulserelay/agent.env"), []byte("PULSERELAY_SERVER=https://example.test\nPULSERELAY_NODE_TOKEN=tok-lxc\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "etc/nodeloom/agent.env"), []byte("NODELOOM_SERVER=https://example.test\nNODELOOM_NODE_TOKEN=tok-lxc\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fakeAgent := filepath.Join(mockBin, "pulserelay-agent")
-		if err := os.WriteFile(fakeAgent, []byte("#!/bin/sh\nprintf 'agent-started:%s\\n' \"$PULSERELAY_NODE_TOKEN\"\nsleep 30\n"), 0o755); err != nil {
+		fakeAgent := filepath.Join(mockBin, "nodeloom-agent")
+		if err := os.WriteFile(fakeAgent, []byte("#!/bin/sh\nprintf 'agent-started:%s\\n' \"$NODELOOM_NODE_TOKEN\"\nsleep 30\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		mockCrontab := fmt.Sprintf("#!/bin/sh\nif [ \"${1:-}\" = \"-l\" ]; then cat %q 2>/dev/null || true; exit 0; fi\ncat > %q\n", cronFile, cronFile)
@@ -283,7 +304,7 @@ func TestInstallerServiceManagers(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		pidFile := filepath.Join(root, "run/pulserelay-agent.pid")
+		pidFile := filepath.Join(root, "run/nodeloom-agent.pid")
 		t.Cleanup(func() {
 			raw, err := os.ReadFile(pidFile)
 			if err != nil {
@@ -298,8 +319,8 @@ func TestInstallerServiceManagers(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), bash, "-c", installServiceScript+"\ninstall_service \"$TEST_WORK_DIR\"")
 		cmd.Env = []string{
 			"PATH=" + mockBin + ":/usr/bin:/bin:/usr/sbin:/sbin",
-			"PULSERELAY_ROOT=" + root,
-			"PULSERELAY_BIN_PATH=" + fakeAgent,
+			"NODELOOM_ROOT=" + root,
+			"NODELOOM_BIN_PATH=" + fakeAgent,
 			"TEST_WORK_DIR=" + workDir,
 		}
 		if output, err := cmd.CombinedOutput(); err != nil {
@@ -310,11 +331,11 @@ func TestInstallerServiceManagers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(cronData), "@reboot "+filepath.Join(root, "usr/local/bin/pulserelay-agent-daemon")) {
+		if !strings.Contains(string(cronData), "@reboot "+filepath.Join(root, "usr/local/bin/nodeloom-agent-daemon")) {
 			t.Fatalf("expected @reboot crontab entry, got: %s", cronData)
 		}
 
-		logFile := filepath.Join(root, "var/log/pulserelay-agent.log")
+		logFile := filepath.Join(root, "var/log/nodeloom-agent.log")
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			logBytes, _ := os.ReadFile(logFile)

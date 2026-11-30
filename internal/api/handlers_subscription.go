@@ -50,7 +50,7 @@ func (s *server) subscription(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Subscription-Userinfo", "upload=0; download=0; total=0; expire=0")
 		w.Header().Set("Profile-Update-Interval", "24")
 	} else {
-		w.Header().Set("X-PulseRelay-Skipped-Count", strconv.Itoa(meta.SkippedCount))
+		w.Header().Set("X-NodeLoom-Skipped-Count", strconv.Itoa(meta.SkippedCount))
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")

@@ -9,6 +9,6 @@ services:
       - "9420:8080"
     environment:
       - TZ=Asia/Shanghai
-      - PULSERELAY_ADMIN_PASS=change_me_please
+      - NODELOOM_ADMIN_PASS=change_me_please
     volumes:
       - ./data:/data
