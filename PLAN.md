@@ -238,3 +238,59 @@ CREATE TABLE IF NOT EXISTS settings (
   * 实现 `routes` CRUD、端口冲突校验、Server 端混合编译器（同时为双修机生成直连出站 + 中转出站 + Realm 转发配置）、以及线路鸡到落地鸡的连通性 & 延迟展示。
 * **Phase 4 — 订阅导出 + 一键安装脚本 + 交叉编译**：
   * 实现 `/sub/{token}?target=clash|v2ray` 订阅生成（含 `dialer-proxy` 链式生成和 `relay_realm` 参数透传）、动态 `/install.sh` 渲染、以及 `scripts/build.sh` 多架构编译脚本与完整单元测试。
+
+
+---
+
+## 9. Phase 5 扩展规划：全局一键自动注册 + GeoIP 国家/运营商自动识别
+
+### 9.1 数据库变更
+* `settings` 新增键：`enroll_token`（初次启动自动生成随机 Token，支持面板轮换 `POST /api/settings/enroll-token/rotate`）。
+* `nodes` 新增列（`sqlite.go` 启动时做幂等 `ALTER TABLE` 迁移兼容已有库）：
+  * `machine_id TEXT DEFAULT ''`
+  * `country_code TEXT DEFAULT ''`（两位 ISO 国家代码，如 `HK`, `KR`, `US`, `JP`）
+  * `country TEXT DEFAULT ''`（国家名称或带国旗展示名）
+  * `isp TEXT DEFAULT ''`（清洗后的运营商短名，如 `Oracle`, `DMIT`, `Vultr`, `Cloudflare`）
+
+### 9.2 GeoIP 识别器 (`internal/geoip/geoip.go`)
+* 纯 Go HTTP 客户端（4 秒超时 + 内存 IP 缓存），按优先级回退查询多源接口（如 `ip-api.com` / `ipinfo.io`），提取 `country_code`、`country`、清洗后的 `isp` 短名，并提供国家代码转国旗 Emoji 辅助函数。
+* 支持注入自定义 Resolver / Mock Server URL，保证单元测试 100% 离线可测。
+
+### 9.3 免先建档一键注册流程
+* 新增公开注册端点 `POST /api/agent/enroll`（校验 `enroll_token`）：
+  * 入参：`enroll_token`, `machine_id`, `hostname`, `os`, `arch`, `role` (`line|landing|both`, 默认 `both`), `name` (可选), `ipv4`, `ipv6`。
+  * 若 `ipv4`/`ipv6` 未传，尝试从请求来源 IP 提取。
+  * 幂等防重：若 `machine_id` 非空且库中已存在对应主机，则更新其 IP/架构及缺失的 GeoIP 信息，直接返回原有 `node_id` 与持久化 `node_token`（绝不重复建档）。
+  * 新主机自动调用 GeoIP 获取 `country_code`/`isp`，自动生成清晰主机名（如 `🇰🇷 KR · Oracle` 或 `hostname`），写入 `nodes` 并返回 `{node_id, node_token, name, country_code, country, isp}`。
+* 同时在 WebSocket `register` 处理中：若该主机 `country_code` 或 `isp` 为空，也会利用其上报 IP 自动补全 GeoIP 信息。
+* 扩展 `GET /install.sh`：同时支持 `?token=<node_token>` 与 `?enroll=<enroll_token>&role=<role>&name=<name>`；在 `enroll` 模式下脚本自动读取 `/etc/machine-id` 调 `POST /api/agent/enroll` 换取永久 `node_token` 并写入 `/etc/pulserelay/agent.env` 启动 `systemd`。
+* 面板总览页顶部常驻**「一键接入新主机」**按钮，弹窗直接展示可复制的通用命令（支持切换预设角色和重置 `enroll_token`），主机卡片展示国旗、国家与运营商标签。
+
+---
+
+## 10. Phase 6 扩展规划：外部订阅源 & 单节点接入 + 全链路打通
+
+### 10.1 数据库变更（兼容现有 Schema，幂等迁移）
+* 新增 `external_sources` 表：
+  * `id, name, url, format ('auto'|'clash'|'v2ray'), auto_sync_hours, last_synced_at, last_error, created_at`
+* 新增 `external_nodes` 表：
+  * `id, source_id (空表示手动导入单节点), name, role ('line'|'landing'|'both', 默认 'landing'), protocol ('vless-reality'|'vless'|'hy2'|'ss2022'|'ss'|'trojan'|'socks5'|'http'), server, port, config_json, enabled, latency_ms, last_checked_at, last_error, created_at`
+* 扩展 `routes` 表（默认值保持 `'managed'` 完全向后兼容）：
+  * `entry_type TEXT NOT NULL DEFAULT 'managed'` (`'managed' | 'external'`)
+  * `entry_external_id TEXT DEFAULT ''`
+  * `landing_type TEXT NOT NULL DEFAULT 'managed'` (`'managed' | 'external'`)
+  * `landing_external_id TEXT DEFAULT ''`
+
+### 10.2 外部节点与订阅解析 (`internal/compiler/extparse.go`)
+* **单节点链接解析**：支持批量解析多行 `vless://`（含 Reality/TLS/WS/gRPC）、`hysteria2://` / `hy2://`、`trojan://`、`ss://`（SIP002 及旧版 Base64）、`socks5://` / `socks://`、`http://` / `https://`。
+* **外部订阅拉取与解析**：支持自动识别 Base64 文本订阅与 Clash/Mihomo YAML `proxies:` 订阅格式，保留协议关键参数。
+
+### 10.3 全链路编译、测活与订阅汇总打通
+* **托管线路鸡 → 外部落地节点**：
+  * `relay_singbox`：支持将 `external_nodes` 编译为托管线路鸡的 `sing-box` outbound（含 VLESS/Hy2/Trojan/SS/SOCKS5/HTTP）并转发；
+  * `relay_realm`：支持将 `external_nodes` 的 `server:port` 编译为托管线路鸡的 `realm` 转发目标；
+  * `client_chain`：Clash 订阅自动生成 `dialer-proxy: <线路代理>` + 外部落地代理。
+* **外部线路前置 → 托管落地鸡**：支持在 `client_chain` 下选择 `entry_type='external'`、指向托管落地鸡。
+* **外部节点直出汇总 (`direct`)**：支持将选中的外部节点通过 `direct` 链路或直出开关直接合并输出到 `/sub/{sub_token}`（Clash 与 v2ray 订阅均支持）。
+* **真连接探测 (`POST /api/external-nodes/{id}/probe`)**：对外部节点执行真实 TCP/QUIC/TLS 握手可用性与延迟探测，反馈结果至面板。
+* **前端 UI**：新增「外部资源」视图（单节点批量导入框、订阅源管理与一键同步、节点启用开关与延迟探测按钮），并在「链路编排」选择器中同时提供“托管主机入站”与“外部节点”。
