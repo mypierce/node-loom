@@ -294,3 +294,46 @@ CREATE TABLE IF NOT EXISTS settings (
 * **外部节点直出汇总 (`direct`)**：支持将选中的外部节点通过 `direct` 链路或直出开关直接合并输出到 `/sub/{sub_token}`（Clash 与 v2ray 订阅均支持）。
 * **真连接探测 (`POST /api/external-nodes/{id}/probe`)**：对外部节点执行真实 TCP/QUIC/TLS 握手可用性与延迟探测，反馈结果至面板。
 * **前端 UI**：新增「外部资源」视图（单节点批量导入框、订阅源管理与一键同步、节点启用开关与延迟探测按钮），并在「链路编排」选择器中同时提供“托管主机入站”与“外部节点”。
+
+
+---
+
+## 11. Phase 7 扩展规划：Passkey (WebAuthn) 无密码安全登录
+
+### 11.1 架构与安全设计
+* **依赖库**：`github.com/go-webauthn/webauthn`（纯 Go，零 CGO，仅编译进 `server` 二进制，不增加 `agent` 体积）。
+* **HTTPS & 内网双兼容**：
+  * Passkey 仅在浏览器安全上下文（`https://` 如 Cloudflare Tunnel，或 `http://localhost` / `http://127.0.0.1`）下可用；
+  * 保留原有管理员密码登录作为兜底（方便纯内网 `http://192.168.x.x:9420` 应急登录）。
+* **RPID 与 Origin 解析（适配反向代理 / CF Tunnel）**：
+  * 若已配置 `panel_external_url`（如 `https://pulse.example.com`），将其 Hostname 作为首选 RPID、Origin 纳入允许列表；
+  * 同时允许当前请求的权威域名（当 `panel_external_url` 未配置或本地 `localhost` / `127.0.0.1` 调试时），从 `r.Host`（去掉端口）与 `Origin`（校验与 `Host` / `X-Forwarded-Proto` 一致）动态构建 `webauthn.WebAuthn` 实例，避免用户还没设外部地址时无法在 CF Tunnel 域名下绑定 Passkey。
+  * **注意同步/云端 Passkey**：启用/允许 iCloud 钥匙串、Google 密码管理器、1Password 等多端同步 Passkey（`BackupEligible` / `BackupState` 兼容，`ResidentKey: preferred/required` + `UserVerification: preferred`）。
+
+### 11.2 数据库变更（幂等迁移）
+* 新增 `passkeys` 表：
+  ```sql
+  CREATE TABLE IF NOT EXISTS passkeys (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      credential_id BLOB NOT NULL UNIQUE,
+      credential_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER DEFAULT 0
+  );
+  ```
+
+### 11.3 API 设计
+* **公开鉴权状态**：`GET /api/auth/status` -> 返回 `{ authenticated: bool, passkey_count: int }`（登录页据此决定是否显示“使用 Passkey 一键登录”按钮）。
+* **Passkey 登录流程（公开端点）**：
+  * `POST /api/login/passkey/begin`：生成单次有效（5 分钟 TTL）、绑定当前 Origin/RPID 的 challenge（`BeginDiscoverableLogin` 或 `BeginLogin`），返回 `challenge_id` + `publicKey` 选项。
+  * `POST /api/login/passkey/finish`：校验单次 challenge（用后立即作废防重放），验证签名与反克隆 `SignCount`，更新 `credential_json` 与 `last_used_at`，签发与密码登录完全一致的 HttpOnly Cookie Session。
+* **Passkey 管理流程（严格要求已登录 `requireLogin`）**：
+  * `GET /api/passkeys`：列出已绑定 Passkey（`id`, `name`, `created_at`, `last_used_at`，不暴露敏感私钥材料）。
+  * `POST /api/passkeys/register/begin`：生成注册 challenge（`ResidentKeyRequirementRequired` + `AuthenticatorAttachment` 不限，支持 Touch ID / Face ID / 硬件 Key）。
+  * `POST /api/passkeys/register/finish`：验证注册响应，保存设备别名与完整 `webauthn.Credential` 到 `passkeys` 表。
+  * `DELETE /api/passkeys/{id}`：解绑指定 Passkey。
+
+### 11.4 前端 UI（`web/index.html`）
+* **登录弹窗**：保留密码框，当 `window.PublicKeyCredential && window.isSecureContext && passkeyCount > 0` 时，显示醒目的 **「使用 Passkey 一键登录」** 按钮（支持 base64url <-> ArrayBuffer 编解码，一键唤起 Touch ID / Face ID）。
+* **Passkey 管理**：在顶部栏（或订阅/系统设置区域）增加 **「Passkey 管理」** 入口与弹窗，支持输入设备别名并点击「添加 Passkey」、查看绑定设备与最后使用时间、以及移除设备（若处于非 HTTPS 非 localhost 环境，给出清晰友好提示“Passkey 需通过 HTTPS 域名或 localhost 访问方可使用”）。
