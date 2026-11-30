@@ -14,7 +14,7 @@ enroll() {
             candidate=$(cat /etc/machine-id)
         fi
         if [[ ! "$candidate" =~ ^[a-fA-F0-9]{32}$ ]]; then
-            candidate=$(cat /proc/sys/kernel/random/uuid) || return 1
+            candidate=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || od -An -tx1 -N16 /dev/urandom | tr -d ' \n') || return 1
         fi
         staged=$(mktemp "${machine_file}.XXXXXX") || return 1
         # A concurrent installer may already have published its machine ID.
@@ -64,8 +64,8 @@ main() {
     export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     umask 077
 
-    if [[ "$(uname -s)" != Linux ]] || ! command -v systemctl >/dev/null; then
-        printf '%s\n' 'PulseRelay Agent installation requires Linux with systemd.' >&2
+    if [[ "$(uname -s)" != Linux ]]; then
+        printf '%s\n' 'PulseRelay Agent installation requires Linux.' >&2
         return 1
     fi
     if [[ "$EUID" -ne 0 ]]; then
@@ -89,6 +89,7 @@ main() {
     trap 'rm -rf -- "$work_dir"' EXIT
 
     if curl --proto '=http,https' --proto-redir '=http,https' -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
+        install -d -m 0755 /usr/local/bin
         install -m 0755 "$work_dir/agent" "$agent_path"
     elif [[ ! -x "$agent_path" ]]; then
         printf 'Place pulserelay-agent-linux-%s in the panel dist/ directory, or install it as %s on this host.\n' "$arch" "$agent_path" >&2
@@ -104,7 +105,21 @@ main() {
 {{end -}}
     printf 'PULSERELAY_SERVER=%s\nPULSERELAY_NODE_TOKEN=%s\n' "$panel" "$token" > "$work_dir/agent.env"
     install -m 0600 "$work_dir/agent.env" /etc/pulserelay/agent.env
-    cat > "$work_dir/pulserelay-agent.service" <<'UNIT'
+    install_service "$work_dir"
+}
+
+install_service() {
+    local work_dir=$1
+    local root=${PULSERELAY_ROOT:-}
+    local bin_path=${PULSERELAY_BIN_PATH:-/usr/local/bin/pulserelay-agent}
+    local env_file="${root}/etc/pulserelay/agent.env"
+    local state_dir="${root}/var/lib/pulserelay"
+    local run_dir="${root}/run"
+    local log_dir="${root}/var/log"
+    install -d -m 0700 "${state_dir}"
+
+    if command -v systemctl >/dev/null && [[ -d "${root}/run/systemd/system" ]]; then
+        cat > "$work_dir/pulserelay-agent.service" <<'UNIT'
 [Unit]
 Description=PulseRelay Agent
 After=network-online.target
@@ -120,11 +135,86 @@ RestartSec=5s
 [Install]
 WantedBy=multi-user.target
 UNIT
-    install -m 0644 "$work_dir/pulserelay-agent.service" /etc/systemd/system/pulserelay-agent.service
-    systemctl daemon-reload
-    systemctl enable pulserelay-agent.service
-    systemctl restart pulserelay-agent.service
-    printf '%s\n' 'PulseRelay Agent installed and started.'
+        install -d -m 0755 "${root}/etc/systemd/system"
+        install -m 0644 "$work_dir/pulserelay-agent.service" "${root}/etc/systemd/system/pulserelay-agent.service"
+        systemctl daemon-reload
+        systemctl enable pulserelay-agent.service
+        systemctl restart pulserelay-agent.service
+        printf '%s\n' 'PulseRelay Agent installed and started (systemd).'
+        return 0
+    fi
+
+    if command -v rc-service >/dev/null && command -v rc-update >/dev/null; then
+        cat > "$work_dir/pulserelay-agent.openrc" <<OPENRC
+#!/sbin/openrc-run
+
+name="pulserelay-agent"
+description="PulseRelay Agent"
+command="${bin_path}"
+command_args="--state-dir ${state_dir}"
+command_background=true
+pidfile="${run_dir}/pulserelay-agent.pid"
+output_log="${log_dir}/pulserelay-agent.log"
+error_log="${log_dir}/pulserelay-agent.log"
+
+depend() {
+    need net
+}
+
+start_pre() {
+    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    if [ -f "${env_file}" ]; then
+        set -a
+        . "${env_file}"
+        set +a
+    fi
+}
+OPENRC
+        install -d -m 0755 "${root}/etc/init.d" "${run_dir}" "${log_dir}"
+        install -m 0755 "$work_dir/pulserelay-agent.openrc" "${root}/etc/init.d/pulserelay-agent"
+        rc-update add pulserelay-agent default
+        rc-service pulserelay-agent restart
+        printf '%s\n' 'PulseRelay Agent installed and started (OpenRC).'
+        return 0
+    fi
+
+    local daemon_path="${root}/usr/local/bin/pulserelay-agent-daemon"
+    cat > "$work_dir/pulserelay-agent-daemon" <<DAEMON
+#!/bin/sh
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+pidfile="${run_dir}/pulserelay-agent.pid"
+logfile="${log_dir}/pulserelay-agent.log"
+if [ "\${1:-}" = "--foreground" ]; then
+    set -a
+    . "${env_file}"
+    set +a
+    child_pid=""
+    trap '[ -n "\$child_pid" ] && kill "\$child_pid" 2>/dev/null || true; exit 0' TERM INT
+    while true; do
+        "${bin_path}" --state-dir "${state_dir}" </dev/null >> "\$logfile" 2>&1 &
+        child_pid=\$!
+        wait "\$child_pid" || true
+        sleep 5
+    done
+fi
+if [ -f "\$pidfile" ]; then
+    old_pid=\$(cat "\$pidfile" 2>/dev/null || true)
+    if [ -n "\$old_pid" ] && kill -0 "\$old_pid" 2>/dev/null; then
+        kill "\$old_pid" 2>/dev/null || true
+        sleep 1
+    fi
+fi
+nohup "${daemon_path}" --foreground </dev/null >/dev/null 2>&1 &
+echo "\$!" > "\$pidfile"
+DAEMON
+    install -d -m 0755 "${root}/usr/local/bin" "${run_dir}" "${log_dir}"
+    install -m 0755 "$work_dir/pulserelay-agent-daemon" "$daemon_path"
+    if command -v crontab >/dev/null; then
+        (crontab -l 2>/dev/null | grep -Fv "$daemon_path" || true; printf '@reboot %s\n' "$daemon_path") | crontab -
+    fi
+    "$daemon_path"
+    printf '%s\n' 'PulseRelay Agent installed and started (background daemon).'
 }
 
 main "$@"

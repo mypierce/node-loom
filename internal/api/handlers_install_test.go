@@ -2,13 +2,16 @@ package api
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"pulse-relay/internal/db"
 )
@@ -176,4 +179,151 @@ func TestAgentDownloads(t *testing.T) {
 	}
 	doRequest(t, panel, "GET", "/dl/agent/armv7", "", nil, 404).Body.Close()
 	doRequest(t, panel, "GET", "/dl/agent/%2E%2E%2Fmanifest.txt", "", nil, 404).Body.Close()
+}
+
+func TestInstallerServiceManagers(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable for service manager installer check")
+	}
+	panel, store, _ := startTestServer(t)
+	created, err := store.CreateNode(t.Context(), db.NodeFields{Name: "lxc-node", Role: "both"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readResponse(t, doRequest(t, panel, "GET", "/install.sh?token="+created.Token, "", nil, 200))
+
+	if strings.Contains(string(body), "requires Linux with systemd") {
+		t.Fatalf("installer should support non-systemd Linux environments")
+	}
+	check := exec.CommandContext(t.Context(), bash, "-n")
+	check.Stdin = bytes.NewReader(body)
+	if output, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("installer has invalid Bash syntax: %v: %s", err, output)
+	}
+
+	_, installServiceBody, ok := strings.Cut(string(body), "\ninstall_service() {")
+	if !ok {
+		t.Fatalf("missing install_service helper in installer script")
+	}
+	installServiceScript := "install_service() {" + installServiceBody
+
+	t.Run("openrc", func(t *testing.T) {
+		root := t.TempDir()
+		workDir := filepath.Join(root, "work")
+		mockBin := filepath.Join(root, "bin")
+		logCalls := filepath.Join(root, "calls.log")
+		for _, dir := range []string{workDir, mockBin, filepath.Join(root, "etc/pulserelay")} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "etc/pulserelay/agent.env"), []byte("PULSERELAY_SERVER=https://example.test\nPULSERELAY_NODE_TOKEN=tok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Include a stub systemctl without /run/systemd/system to ensure it falls back to OpenRC.
+		for _, tool := range []string{"systemctl", "rc-service", "rc-update"} {
+			script := fmt.Sprintf("#!/bin/sh\nprintf '%s %%s\\n' \"$*\" >> %q\n", tool, logCalls)
+			if err := os.WriteFile(filepath.Join(mockBin, tool), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		cmd := exec.CommandContext(t.Context(), bash, "-c", installServiceScript+"\ninstall_service \"$TEST_WORK_DIR\"")
+		cmd.Env = []string{
+			"PATH=" + mockBin + ":/usr/bin:/bin:/usr/sbin:/sbin",
+			"PULSERELAY_ROOT=" + root,
+			"PULSERELAY_BIN_PATH=" + filepath.Join(mockBin, "pulserelay-agent"),
+			"TEST_WORK_DIR=" + workDir,
+		}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("openrc install_service failed: %v: %s", err, output)
+		}
+
+		initScript, err := os.ReadFile(filepath.Join(root, "etc/init.d/pulserelay-agent"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(initScript), "#!/sbin/openrc-run") ||
+			!strings.Contains(string(initScript), "agent.env") {
+			t.Fatalf("unexpected OpenRC script: %s", initScript)
+		}
+		calls, err := os.ReadFile(logCalls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(calls), "systemctl") {
+			t.Fatalf("should not call systemctl when /run/systemd/system is absent: %s", calls)
+		}
+		if !strings.Contains(string(calls), "rc-update add pulserelay-agent default") ||
+			!strings.Contains(string(calls), "rc-service pulserelay-agent restart") {
+			t.Fatalf("missing expected OpenRC calls: %s", calls)
+		}
+	})
+
+	t.Run("minimal-lxc-daemon", func(t *testing.T) {
+		root := t.TempDir()
+		workDir := filepath.Join(root, "work")
+		mockBin := filepath.Join(root, "bin")
+		cronFile := filepath.Join(root, "crontab.txt")
+		for _, dir := range []string{workDir, mockBin, filepath.Join(root, "etc/pulserelay")} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "etc/pulserelay/agent.env"), []byte("PULSERELAY_SERVER=https://example.test\nPULSERELAY_NODE_TOKEN=tok-lxc\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fakeAgent := filepath.Join(mockBin, "pulserelay-agent")
+		if err := os.WriteFile(fakeAgent, []byte("#!/bin/sh\nprintf 'agent-started:%s\\n' \"$PULSERELAY_NODE_TOKEN\"\nsleep 30\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mockCrontab := fmt.Sprintf("#!/bin/sh\nif [ \"${1:-}\" = \"-l\" ]; then cat %q 2>/dev/null || true; exit 0; fi\ncat > %q\n", cronFile, cronFile)
+		if err := os.WriteFile(filepath.Join(mockBin, "crontab"), []byte(mockCrontab), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		pidFile := filepath.Join(root, "run/pulserelay-agent.pid")
+		t.Cleanup(func() {
+			raw, err := os.ReadFile(pidFile)
+			if err != nil {
+				return
+			}
+			var pid int
+			if _, err := fmt.Sscanf(strings.TrimSpace(string(raw)), "%d", &pid); err == nil && pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+			}
+		})
+
+		cmd := exec.CommandContext(t.Context(), bash, "-c", installServiceScript+"\ninstall_service \"$TEST_WORK_DIR\"")
+		cmd.Env = []string{
+			"PATH=" + mockBin + ":/usr/bin:/bin:/usr/sbin:/sbin",
+			"PULSERELAY_ROOT=" + root,
+			"PULSERELAY_BIN_PATH=" + fakeAgent,
+			"TEST_WORK_DIR=" + workDir,
+		}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("minimal LXC install_service failed: %v: %s", err, output)
+		}
+
+		cronData, err := os.ReadFile(cronFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(cronData), "@reboot "+filepath.Join(root, "usr/local/bin/pulserelay-agent-daemon")) {
+			t.Fatalf("expected @reboot crontab entry, got: %s", cronData)
+		}
+
+		logFile := filepath.Join(root, "var/log/pulserelay-agent.log")
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			logBytes, _ := os.ReadFile(logFile)
+			if strings.Contains(string(logBytes), "agent-started:tok-lxc") {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		logBytes, _ := os.ReadFile(logFile)
+		t.Fatalf("background daemon did not start fake agent; log=%q", string(logBytes))
+	})
 }
