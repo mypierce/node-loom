@@ -1378,6 +1378,10 @@
               return inbounds.map(({ id, name, protocol, listen_port, enabled, node_id }) =>
                 ({ id, name, protocol, listen_port, enabled, node_id, nodeName: node.name }));
             }))).flat();
+            if (route) {
+              const expected = this.computedRouteName();
+              this.routeNameAuto = !this.routeDraft.name || this.routeDraft.name === expected;
+            }
           }, '无法加载入站选项。');
         },
         allowsExternalEntry(mode) { return mode === 'direct' || mode === 'client_chain'; },
@@ -1406,19 +1410,17 @@
           const inboundID = route[side + '_inbound_id'];
           return this.routeInbounds.find(inbound => inbound.id === inboundID)?.nodeName || '';
         },
-        syncAutoRouteName() {
-          if (!this.routeNameAuto || this.routeDraft.id) return;
+        computedRouteName() {
           const entry = this.routeSideName('entry');
-          if (this.routeDraft.mode === 'direct') {
-            if (entry) this.routeDraft.name = entry;
-            return;
-          }
+          if (this.routeDraft.mode === 'direct') return entry;
           const landing = this.routeSideName('landing');
-          if (entry && landing) {
-            this.routeDraft.name = entry + ' → ' + landing;
-          } else if (entry || landing) {
-            this.routeDraft.name = entry || landing;
-          }
+          if (entry && landing) return entry + ' → ' + landing;
+          return entry || landing;
+        },
+        syncAutoRouteName() {
+          if (!this.routeNameAuto) return;
+          const generated = this.computedRouteName();
+          if (generated) this.routeDraft.name = generated;
         },
         onRealmEntryNodeChange() {
           if (!this.routeDraft.entry_listen_port) {
