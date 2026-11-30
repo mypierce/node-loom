@@ -615,7 +615,7 @@
             </div>
           </label>
           <label x-show="routeDraft.mode !== 'relay_realm'" class="sm:col-span-2">入口端点
-            <select class="field" @change="selectRouteEndpoint('entry', $event.target.value)"
+            <select class="field" :value="routeSelection('entry')" @change="selectRouteEndpoint('entry', $event.target.value)"
                     :required="routeDraft.mode !== 'relay_realm'" :disabled="routeDraft.mode === 'relay_realm'">
               <option value="" :selected="!routeSelection('entry')">选择入口端点</option>
               <optgroup label="托管主机入站">
@@ -636,7 +636,7 @@
         <fieldset x-show="routeDraft.mode !== 'direct'" :disabled="routeDraft.mode === 'direct'" class="rule pt-3">
           <legend class="pr-2 font-semibold">落地</legend>
           <label>落地端点
-            <select class="field" @change="selectRouteEndpoint('landing', $event.target.value)" required>
+            <select class="field" :value="routeSelection('landing')" @change="selectRouteEndpoint('landing', $event.target.value)" required>
               <option value="" :selected="!routeSelection('landing')">选择落地端点</option>
               <optgroup label="托管主机入站">
                 <template x-for="inbound in routeInbounds" :key="inbound.id">
@@ -858,7 +858,7 @@
           return response.status === 204 ? null : response.json();
         },
         async refresh(force = false) {
-          if (!force && (this.refreshing || (this.ready && !this.auth && !this.pageError))) return;
+          if (!force && (this.refreshing || this.$refs.dialog?.open || (this.ready && !this.auth && !this.pageError))) return;
           const generation = ++this.generation;
           this.refreshing = true;
           try {
