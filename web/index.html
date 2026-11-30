@@ -588,7 +588,7 @@
       <fieldset :disabled="busy" class="space-y-4">
         <div class="grid gap-3 sm:grid-cols-2">
           <label>链路名称
-            <input x-ref="routeName" x-model="routeDraft.name" class="field" maxlength="120" required>
+            <input x-ref="routeName" x-model="routeDraft.name" @input="routeNameAuto = false" class="field" maxlength="120" required>
           </label>
           <label>模式
             <select class="field" x-model="routeDraft.mode" @change="changeRouteMode($event.target.value)">
@@ -601,15 +601,18 @@
         <fieldset class="rule grid gap-3 pt-3 sm:grid-cols-2">
           <legend class="pr-2 font-semibold">入口</legend>
           <label x-show="routeDraft.mode === 'relay_realm'">托管主机
-            <select class="field" x-model="routeDraft.entry_node_id"
+            <select class="field" x-model="routeDraft.entry_node_id" @change="onRealmEntryNodeChange"
                     :required="routeDraft.mode === 'relay_realm'" :disabled="routeDraft.mode !== 'relay_realm'">
               <option value="">选择入口主机</option>
               <template x-for="node in nodes" :key="node.id"><option :value="node.id" x-text="node.name"></option></template>
             </select>
           </label>
           <label x-show="routeDraft.mode === 'relay_realm'">转发监听端口
-            <input class="field mono" type="number" min="1" max="65535" step="1" x-model.number="routeDraft.entry_listen_port"
-                   :required="routeDraft.mode === 'relay_realm'" :disabled="routeDraft.mode !== 'relay_realm'">
+            <div class="flex items-end gap-2">
+              <input class="field mono min-w-0" type="number" min="1" max="65535" step="1" x-model.number="routeDraft.entry_listen_port"
+                     :required="routeDraft.mode === 'relay_realm'" :disabled="routeDraft.mode !== 'relay_realm'">
+              <button class="button shrink-0" type="button" :disabled="routeDraft.mode !== 'relay_realm'" @click="randomizeRealmPort()">随机端口</button>
+            </div>
           </label>
           <label x-show="routeDraft.mode !== 'relay_realm'" class="sm:col-span-2">入口端点
             <select class="field" @change="selectRouteEndpoint('entry', $event.target.value)"
@@ -805,7 +808,7 @@
         serviceNode: null, inbounds: [], servicesLoaded: false, serviceView: 'list',
         draft: emptyInbound(), serviceToDelete: null,
         view: 'nodes', routes: [], routesLoaded: false, routeDraft: emptyRoute(), routeToDelete: null,
-        routeExport: null, routeExportStatus: '',
+        routeNameAuto: false, routeExport: null, routeExportStatus: '',
         routeInbounds: [], externalSources: [], externalNodes: [], externalLoaded: false,
         externalLinks: '', externalRole: 'landing', sourceDraft: emptyExternalSource(),
         externalStatus: '', externalPending: '', externalDeleteKind: '', externalToDelete: null,
@@ -1352,10 +1355,15 @@
           this.routeDraft = emptyRoute();
           this.routeInbounds = [];
           this.routeToDelete = null;
+          this.routeNameAuto = false;
         },
         editRoute(route = null) {
           this.clearRouteDraft();
-          if (route) this.routeDraft = { ...route };
+          if (route) {
+            this.routeDraft = { ...route };
+          } else {
+            this.routeNameAuto = true;
+          }
           this.show('route-edit');
           return this.action(async () => {
             this.routeInbounds = (await Promise.all(this.nodes.map(async node => {
@@ -1366,11 +1374,62 @@
           }, '无法加载入站选项。');
         },
         allowsExternalEntry(mode) { return mode === 'direct' || mode === 'client_chain'; },
+        randomRealmPort(nodeID = this.routeDraft.entry_node_id) {
+          const used = new Set([
+            ...this.routeInbounds.filter(inbound => !nodeID || inbound.node_id === nodeID).map(inbound => Number(inbound.listen_port)),
+            ...this.routes.filter(route => route.mode === 'relay_realm' && (!nodeID || route.entry_node_id === nodeID)).map(route => Number(route.entry_port)),
+          ]);
+          for (let attempt = 0; attempt < 64; attempt++) {
+            const port = 20000 + Math.floor(Math.random() * 40000);
+            if (!used.has(port)) return port;
+          }
+          return 30443;
+        },
+        randomizeRealmPort() {
+          this.routeDraft.entry_listen_port = this.randomRealmPort();
+        },
+        routeSideName(side) {
+          const route = this.routeDraft;
+          if (side === 'entry' && route.mode === 'relay_realm') {
+            return this.nodes.find(node => node.id === route.entry_node_id)?.name || '';
+          }
+          if (route[side + '_type'] === 'external') {
+            return this.externalNodes.find(node => node.id === route[side + '_external_id'])?.name || '';
+          }
+          const inboundID = route[side + '_inbound_id'];
+          return this.routeInbounds.find(inbound => inbound.id === inboundID)?.nodeName || '';
+        },
+        syncAutoRouteName() {
+          if (!this.routeNameAuto || this.routeDraft.id) return;
+          const entry = this.routeSideName('entry');
+          if (this.routeDraft.mode === 'direct') {
+            if (entry) this.routeDraft.name = entry;
+            return;
+          }
+          const landing = this.routeSideName('landing');
+          if (entry && landing) {
+            this.routeDraft.name = entry + ' → ' + landing;
+          } else if (entry || landing) {
+            this.routeDraft.name = entry || landing;
+          }
+        },
+        onRealmEntryNodeChange() {
+          if (!this.routeDraft.entry_listen_port) {
+            this.routeDraft.entry_listen_port = this.randomRealmPort();
+          }
+          this.syncAutoRouteName();
+        },
         changeRouteMode(mode) {
           this.routeDraft.mode = mode;
           if (!this.allowsExternalEntry(mode) && this.routeDraft.entry_type === 'external') this.selectRouteEndpoint('entry', '');
-          if (mode === 'relay_realm') this.routeDraft.entry_inbound_id = '';
+          if (mode === 'relay_realm') {
+            this.routeDraft.entry_inbound_id = '';
+            if (!this.routeDraft.entry_listen_port) {
+              this.routeDraft.entry_listen_port = this.randomRealmPort();
+            }
+          }
           if (mode === 'direct') this.selectRouteEndpoint('landing', '');
+          this.syncAutoRouteName();
         },
         routeSelection(side) {
           const route = this.routeDraft;
@@ -1384,6 +1443,7 @@
           this.routeDraft[side + '_external_id'] = type === 'external' ? id : '';
           this.routeDraft[side + '_node_id'] = inbound?.node_id || '';
           this.routeDraft[side + '_inbound_id'] = inbound?.id || '';
+          this.syncAutoRouteName();
         },
         routeInboundLabel(inbound) {
           return inbound.nodeName + ' / ' + inbound.name + ' · ' + this.protocolLabel(inbound.protocol) + ' · ' +
