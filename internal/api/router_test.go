@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"pulse-relay/internal/db"
+	"pulse-relay/internal/geoip"
 	"pulse-relay/internal/hub"
 	"pulse-relay/internal/proto"
 )
@@ -22,6 +24,19 @@ const testPassword = "phase-one-test"
 
 func startTestServer(t *testing.T) (*httptest.Server, *db.Store, *hub.Hub) {
 	t.Helper()
+	return startTestServerWithGeoIP(t, geoip.New(geoip.Options{Transport: testGeoIPTransport(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("no GeoIP fixture for this test")
+	})}))
+}
+
+type testGeoIPTransport func(*http.Request) (*http.Response, error)
+
+func (f testGeoIPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func startTestServerWithGeoIP(t *testing.T, resolver *geoip.Resolver) (*httptest.Server, *db.Store, *hub.Hub) {
+	t.Helper()
 	t.Setenv("PULSERELAY_ADMIN_PASS", testPassword)
 	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -29,7 +44,7 @@ func startTestServer(t *testing.T) (*httptest.Server, *db.Store, *hub.Hub) {
 	}
 	t.Cleanup(func() { store.Close() })
 	agents := hub.New(nil)
-	router, err := NewRouter(t.Context(), store, agents, false)
+	router, err := newRouter(t.Context(), store, agents, false, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}

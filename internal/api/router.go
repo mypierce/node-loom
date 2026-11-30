@@ -12,33 +12,43 @@ import (
 	"time"
 
 	"pulse-relay/internal/db"
+	"pulse-relay/internal/geoip"
 	"pulse-relay/internal/hub"
 	"pulse-relay/internal/proto"
 	"pulse-relay/web"
 )
 
 type server struct {
+	ctx          context.Context
 	store        *db.Store
 	hub          *hub.Hub
+	geoIP        *geoip.Resolver
 	passwordHash string
 	secureCookie bool
 	sessionsMu   sync.Mutex
 	sessions     map[string]time.Time
-	topologyMu   sync.Mutex // Serializes mutations and their dependency notifications.
+	topologyMu   sync.Mutex      // Serializes mutations and their dependency notifications.
+	geoAttempted map[string]bool // Guarded by topologyMu.
 }
 
 func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool) (http.Handler, error) {
+	return newRouter(ctx, store, agents, secureCookie, geoip.New(geoip.Options{}))
+}
+
+func newRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool, resolver *geoip.Resolver) (http.Handler, error) {
 	setting, err := store.Setting(ctx, db.AdminPasswordHash)
 	if err != nil {
 		return nil, err
 	}
 	s := &server{
-		store: store, hub: agents, passwordHash: setting.Value,
+		ctx: ctx, store: store, hub: agents, geoIP: resolver, passwordHash: setting.Value,
 		secureCookie: secureCookie, sessions: make(map[string]time.Time),
+		geoAttempted: make(map[string]bool),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Index)
 	mux.HandleFunc("GET "+proto.AgentPath, s.agent)
+	mux.HandleFunc("POST /api/agent/enroll", s.enrollAgent)
 	mux.HandleFunc("GET /sub/{sub_token}", s.subscription)
 	mux.HandleFunc("GET /install.sh", s.installAgent)
 	mux.HandleFunc("GET /dl/agent/{arch}", s.downloadAgent)
@@ -62,6 +72,7 @@ func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 	mux.HandleFunc("GET /api/settings", s.requireLogin(s.getSettings))
 	mux.HandleFunc("PUT /api/settings", s.requireLogin(s.updateSettings))
 	mux.HandleFunc("POST /api/settings/sub-token/rotate", s.requireLogin(s.rotateSubToken))
+	mux.HandleFunc("POST /api/settings/enroll-token/rotate", s.requireLogin(s.rotateEnrollToken))
 	mux.HandleFunc("GET /api/subscription/preview", s.requireLogin(s.subscriptionPreview))
 
 	protection := http.NewCrossOriginProtection()

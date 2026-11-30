@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS nodes (
     public_ipv6 TEXT DEFAULT '',
     arch TEXT DEFAULT '',
     override_host TEXT DEFAULT '',
+    machine_id TEXT DEFAULT '',
+    country_code TEXT DEFAULT '',
+    country TEXT DEFAULT '',
+    isp TEXT DEFAULT '',
     created_at INTEGER NOT NULL
 );
 
@@ -84,6 +88,7 @@ CREATE TABLE IF NOT EXISTS settings (
 const (
 	AdminPasswordHash = "admin_password_hash"
 	SubToken          = "sub_token"
+	EnrollToken       = "enroll_token"
 	PanelExternalURL  = "panel_external_url"
 )
 
@@ -136,6 +141,9 @@ func (s *Store) initialize(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, schema); err != nil {
 		return err
 	}
+	if err := migrateNodeGeoIP(ctx, tx); err != nil {
+		return err
+	}
 	var hash string
 	err = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = ?", AdminPasswordHash).Scan(&hash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -155,10 +163,38 @@ func (s *Store) initialize(ctx context.Context) error {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?), (?, '')
-		ON CONFLICT(key) DO NOTHING`, SubToken, NewToken(), PanelExternalURL)
+	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?), (?, ?), (?, '')
+		ON CONFLICT(key) DO NOTHING`, SubToken, NewToken(), EnrollToken, NewToken(), PanelExternalURL)
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func migrateNodeGeoIP(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, "SELECT name FROM pragma_table_info('nodes')")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, name := range []string{"machine_id", "country_code", "country", "isp"} {
+		if !columns[name] {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE nodes ADD COLUMN "+name+" TEXT DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS nodes_machine_id ON nodes(machine_id) WHERE machine_id <> ''")
+	return err
 }

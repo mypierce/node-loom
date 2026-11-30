@@ -14,6 +14,7 @@ import (
 type panelSettings struct {
 	PanelExternalURL string `json:"panel_external_url"`
 	SubToken         string `json:"sub_token"`
+	EnrollToken      string `json:"enroll_token"`
 }
 
 func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +29,12 @@ func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
 		handleDBError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, panelSettings{PanelExternalURL: origin.Value, SubToken: token.Value})
+	enrollToken, err := s.store.EnrollmentToken(ctx)
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, panelSettings{PanelExternalURL: origin.Value, SubToken: token.Value, EnrollToken: enrollToken})
 }
 
 func (s *server) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +63,16 @@ func (s *server) updateSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) rotateSubToken(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.SetSetting(r.Context(), db.SubToken, db.NewToken()); err != nil {
+		handleDBError(w, err)
+		return
+	}
+	s.getSettings(w, r)
+}
+
+func (s *server) rotateEnrollToken(w http.ResponseWriter, r *http.Request) {
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	if err := s.store.RotateEnrollmentToken(r.Context()); err != nil {
 		handleDBError(w, err)
 		return
 	}

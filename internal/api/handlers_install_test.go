@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +67,91 @@ func TestInstallAgentAuthenticationAndRendering(t *testing.T) {
 		t.Fatal(err)
 	}
 	doRequest(t, panel, "GET", path, "", nil, 401).Body.Close()
+}
+
+func TestEnrollmentInstaller(t *testing.T) {
+	resolver := mockKoreaGeoIP(t, func(req *http.Request) {
+		if req.URL.Path != "/8.8.8.8" {
+			t.Errorf("unexpected GeoIP lookup %s", req.URL)
+		}
+	})
+	panel, store, _ := startTestServerWithGeoIP(t, resolver)
+	token, err := store.EnrollmentToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doRequest(t, panel, "GET", "/install.sh?enroll=wrong", "", nil, 401).Body.Close()
+	path := "/install.sh?enroll=" + token
+	doRequest(t, panel, "GET", path+"&role=invalid", "", nil, 400).Body.Close()
+	doRequest(t, panel, "GET", path+"&token=wrong", "", nil, 400).Body.Close()
+	name := "Seoul's \"edge\"\n$(exit 1)"
+	response := doRequest(t, panel, "GET", path+"&role=landing&name="+url.QueryEscape(name), "", nil, 200)
+	if response.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("enrollment installer cache headers = %v", response.Header)
+	}
+	body := readResponse(t, response)
+	for _, part := range []string{
+		"local panel='" + panel.URL + "'", `"enroll_token":"` + token + `"`, `"role":"landing"`,
+		"/etc/pulserelay/machine-id", "$panel/api/agent/enroll", `token=$(enroll "$panel" "$arch" "$work_dir")`,
+		"PULSERELAY_NODE_TOKEN=%s", "systemctl restart pulserelay-agent.service",
+	} {
+		if !bytes.Contains(body, []byte(part)) {
+			t.Errorf("enrollment installer is missing %q", part)
+		}
+	}
+
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable for enrollment installer check")
+	}
+	check := exec.CommandContext(t.Context(), bash, "-n")
+	check.Stdin = bytes.NewReader(body)
+	if output, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("enrollment installer has invalid Bash syntax: %v: %s", err, output)
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl unavailable for exercising the enrollment function")
+	}
+
+	// Run the rendered enrollment function with isolated files and IP discovery.
+	root := t.TempDir()
+	const machineID = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(root, "system-machine-id"), []byte(machineID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	function, _, _ := strings.Cut(string(body), "\nmain() {")
+	function = strings.NewReplacer(
+		"/etc/pulserelay/machine-id", "$TEST_ENROLL_DIR/machine-id",
+		"/etc/machine-id", "$TEST_ENROLL_DIR/system-machine-id",
+	).Replace(function)
+	function += `
+curl() {
+    case "$1" in
+        -4) printf '8.8.8.8' ;;
+        -6) printf '2606:4700::1111' ;;
+        *) command curl "$@" ;;
+    esac
+}
+enroll "$TEST_ENROLL_PANEL" arm64 "$TEST_ENROLL_DIR"
+`
+	for range 2 {
+		command := exec.CommandContext(t.Context(), bash)
+		command.Env = append(os.Environ(), "TEST_ENROLL_DIR="+root, "TEST_ENROLL_PANEL="+panel.URL)
+		command.Stdin = strings.NewReader(function)
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("enrollment function failed: %v: %s", err, output)
+		}
+		node, err := store.NodeByMachineID(t.Context(), machineID)
+		if err != nil || string(output) != node.Token || node.Name != name || node.Role != "landing" ||
+			node.Arch != "arm64" || node.PublicIPv4 != "8.8.8.8" || node.PublicIPv6 != "2606:4700::1111" {
+			t.Fatalf("enrollment function stored incorrect node: %+v, %v", node, err)
+		}
+	}
+	persisted, err := os.ReadFile(filepath.Join(root, "machine-id"))
+	if err != nil || string(persisted) != machineID+"\n" {
+		t.Fatalf("installer did not persist machine ID: %q, %v", persisted, err)
+	}
 }
 
 func TestAgentDownloads(t *testing.T) {

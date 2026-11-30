@@ -1,6 +1,62 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+{{if .EnrollJSON -}}
+enroll() {
+    local panel=$1 arch=$2 work_dir=$3
+    local payload={{shellQuote .EnrollJSON}}
+    local machine_file=/etc/pulserelay/machine-id machine_id hostname ipv4 ipv6 response
+    local token_pattern='"node_token"[[:space:]]*:[[:space:]]*"([A-Z2-7]+)"'
+
+    if [[ ! -e "$machine_file" ]]; then
+        local candidate='' staged
+        if [[ -r /etc/machine-id ]]; then
+            candidate=$(cat /etc/machine-id)
+        fi
+        if [[ ! "$candidate" =~ ^[a-fA-F0-9]{32}$ ]]; then
+            candidate=$(cat /proc/sys/kernel/random/uuid) || return 1
+        fi
+        staged=$(mktemp "${machine_file}.XXXXXX") || return 1
+        # A concurrent installer may already have published its machine ID.
+        if ! printf '%s\n' "$candidate" > "$staged" ||
+            { ! ln "$staged" "$machine_file" 2>/dev/null && [[ ! -s "$machine_file" ]]; }; then
+            rm -f -- "$staged"
+            return 1
+        fi
+        rm -f -- "$staged"
+    fi
+    machine_id=$(cat "$machine_file") || return 1
+    if [[ ! "$machine_id" =~ ^[a-zA-Z0-9_-]{1,128}$ ]]; then
+        printf '%s\n' 'Invalid /etc/pulserelay/machine-id.' >&2
+        return 1
+    fi
+
+    hostname=$(uname -n)
+    hostname=${hostname//[^a-zA-Z0-9._-]/-}
+    # Try both families concurrently so an unavailable address adds little delay.
+    curl -4 -fsS --max-time 4 https://api.ipify.org > "$work_dir/ipv4" 2>/dev/null &
+    local ipv4_pid=$!
+    curl -6 -fsS --max-time 4 https://api6.ipify.org > "$work_dir/ipv6" 2>/dev/null &
+    local ipv6_pid=$!
+    ipv4=''
+    ipv6=''
+    if wait "$ipv4_pid"; then ipv4=$(cat "$work_dir/ipv4"); fi
+    if wait "$ipv6_pid"; then ipv6=$(cat "$work_dir/ipv6"); fi
+    if [[ ! "$ipv4" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then ipv4=''; fi
+    if [[ ! "$ipv6" =~ ^[a-fA-F0-9:]+$ || "$ipv6" != *:* ]]; then ipv6=''; fi
+
+    response=$(printf '%s,"machine_id":"%s","hostname":"%s","os":"linux","arch":"%s","ipv4":"%s","ipv6":"%s"}' \
+        "$payload" "$machine_id" "$hostname" "$arch" "$ipv4" "$ipv6" |
+        curl --proto '=http,https' -fsS --max-time 15 -H 'Content-Type: application/json' \
+            --data-binary @- "$panel/api/agent/enroll") || return 1
+    if [[ ! "$response" =~ $token_pattern ]]; then
+        printf '%s\n' 'PulseRelay did not return a valid node token.' >&2
+        return 1
+    fi
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+
+{{end -}}
 main() {
     local panel={{shellQuote .PanelURL}}
     local token={{shellQuote .NodeToken}}
@@ -40,6 +96,12 @@ main() {
     fi
 
     install -d -m 0700 /etc/pulserelay
+{{if .EnrollJSON -}}
+    if ! token=$(enroll "$panel" "$arch" "$work_dir"); then
+        printf '%s\n' 'PulseRelay Agent enrollment failed.' >&2
+        return 1
+    fi
+{{end -}}
     printf 'PULSERELAY_SERVER=%s\nPULSERELAY_NODE_TOKEN=%s\n' "$panel" "$token" > "$work_dir/agent.env"
     install -m 0600 "$work_dir/agent.env" /etc/pulserelay/agent.env
     cat > "$work_dir/pulserelay-agent.service" <<'UNIT'

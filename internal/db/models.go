@@ -22,8 +22,16 @@ type Node struct {
 	PublicIPv4 string `json:"public_ipv4"`
 	PublicIPv6 string `json:"public_ipv6"`
 	Arch       string `json:"arch"`
+	MachineID  string `json:"-"`
 	CreatedAt  int64  `json:"created_at"`
 	NodeFields
+	NodeGeoIP
+}
+
+type NodeGeoIP struct {
+	CountryCode string `json:"country_code"`
+	Country     string `json:"country"`
+	ISP         string `json:"isp"`
 }
 
 type NodeFields struct {
@@ -40,7 +48,8 @@ type Setting struct {
 
 const nodeColumns = `id, token, name, role, COALESCE(region, ''), COALESCE(tags, ''),
 	COALESCE(public_ipv4, ''), COALESCE(public_ipv6, ''), COALESCE(arch, ''),
-	COALESCE(override_host, ''), created_at`
+	COALESCE(override_host, ''), created_at, COALESCE(machine_id, ''),
+	COALESCE(country_code, ''), COALESCE(country, ''), COALESCE(isp, '')`
 
 func (f *NodeFields) normalize() error {
 	f.Name = strings.TrimSpace(f.Name)
@@ -61,7 +70,7 @@ func (f *NodeFields) normalize() error {
 	return nil
 }
 
-func (s *Store) CreateNode(ctx context.Context, fields NodeFields) (Node, error) {
+func newNode(fields NodeFields) (Node, error) {
 	if err := fields.normalize(); err != nil {
 		return Node{}, err
 	}
@@ -69,7 +78,14 @@ func (s *Store) CreateNode(ctx context.Context, fields NodeFields) (Node, error)
 	if err != nil {
 		return Node{}, err
 	}
-	n := Node{ID: id.String(), Token: NewToken(), CreatedAt: time.Now().Unix(), NodeFields: fields}
+	return Node{ID: id.String(), Token: NewToken(), CreatedAt: time.Now().Unix(), NodeFields: fields}, nil
+}
+
+func (s *Store) CreateNode(ctx context.Context, fields NodeFields) (Node, error) {
+	n, err := newNode(fields)
+	if err != nil {
+		return Node{}, err
+	}
 	_, err = s.ExecContext(ctx, `INSERT INTO nodes (id, token, name, role, region, tags, override_host, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, n.ID, n.Token, n.Name, n.Role, n.Region, n.Tags, n.OverrideHost, n.CreatedAt)
 	return n, err
@@ -78,7 +94,8 @@ func (s *Store) CreateNode(ctx context.Context, fields NodeFields) (Node, error)
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	err := row.Scan(&n.ID, &n.Token, &n.Name, &n.Role, &n.Region, &n.Tags,
-		&n.PublicIPv4, &n.PublicIPv6, &n.Arch, &n.OverrideHost, &n.CreatedAt)
+		&n.PublicIPv4, &n.PublicIPv6, &n.Arch, &n.OverrideHost, &n.CreatedAt,
+		&n.MachineID, &n.CountryCode, &n.Country, &n.ISP)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}

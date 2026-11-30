@@ -86,7 +86,10 @@
         <h1 class="headline" x-text="viewTitles[view]">探针总览</h1>
         <p class="muted mt-2" x-cloak x-show="auth && view !== 'subscriptions'">每 2 秒刷新<span x-show="updatedAt" x-text="updatedAt ? ' · 更新于 ' + updatedAt : ''"></span></p>
       </div>
-      <button x-cloak x-show="auth && view === 'nodes'" class="button primary" type="button" @click="edit()">新增主机</button>
+      <div x-cloak x-show="auth && view === 'nodes'" class="flex flex-wrap gap-2">
+        <button class="button" type="button" :disabled="busy" @click="edit()">新增主机</button>
+        <button class="button primary" type="button" :disabled="busy" @click="openEnroll()">一键接入新主机</button>
+      </div>
       <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || !nodes.length" @click="editRoute()">新增链路</button>
     </div>
 
@@ -101,7 +104,7 @@
       </dl>
       <div x-show="!nodes.length" class="empty mt-6 py-12 px-4 text-center">
         <p class="font-semibold">尚未添加主机</p>
-        <p class="muted mt-2">添加主机以获取 Agent 接入命令。</p>
+        <p class="muted mt-2">在主机上运行一键接入命令，探针上线后会显示在这里。</p>
       </div>
 
       <section x-show="nodes.length" class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="主机">
@@ -112,6 +115,7 @@
                 <h2 class="wrap text-lg font-semibold" x-text="node.name"></h2>
                 <div class="muted mt-2 flex flex-wrap items-center gap-2 text-xs">
                   <span class="badge" x-text="roleLabel(node.role)"></span>
+                  <span class="badge" x-show="node.country_code || node.isp" :title="node.country || ''" x-text="geoLabel(node)"></span>
                   <span class="wrap" x-show="node.region" x-text="node.region"></span>
                   <span class="mono" x-show="node.arch" x-text="node.arch"></span>
                 </div>
@@ -339,6 +343,33 @@
       </div>
     </div>
 
+    <div x-show="mode === 'enroll'" class="mt-5 space-y-4">
+      <p class="muted text-sm">在每台新 Linux 主机上运行此命令，即可自动建档并启动探针。</p>
+      <label class="block">默认角色
+        <select x-ref="enrollRole" x-model="enrollRole" @change="copyStatus = ''" class="field" :disabled="busy">
+          <option value="both">双角色 · both</option>
+          <option value="line">线路 · line</option>
+          <option value="landing">落地 · landing</option>
+        </select>
+      </label>
+      <label class="block">安装命令
+        <textarea x-ref="enrollCommand" class="field mono" rows="4" readonly :value="enrollCommand"></textarea>
+      </label>
+      <div class="flex flex-wrap items-center gap-2">
+        <button class="button primary" type="button" :disabled="busy || !enrollCommand" @click="copyEnrollCommand">复制命令</button>
+        <button class="button danger" type="button" :disabled="busy" @click="show('rotate-enroll-token')">重置接入密钥</button>
+        <span class="muted text-sm" role="status" x-text="copyStatus"></span>
+      </div>
+    </div>
+
+    <div x-show="mode === 'rotate-enroll-token'" class="mt-5">
+      <p class="wrap">重置后，后续安装需使用新命令。已接入的探针可继续使用各自的节点密钥。</p>
+      <div class="mt-4 flex flex-wrap gap-2">
+        <button class="button danger" type="button" :disabled="busy" @click="rotateEnrollToken">确认重置</button>
+        <button class="button" type="button" :disabled="busy" @click="show('enroll')">返回</button>
+      </div>
+    </div>
+
     <div x-show="mode === 'rotate-sub-token'" class="mt-5">
       <p class="wrap">重置后，现有订阅地址会立即失效。需要将新地址导入客户端。</p>
       <div class="mt-4 flex gap-2">
@@ -519,6 +550,7 @@
         routeModes: { direct: '直连', relay_realm: 'Realm 透明中转', relay_singbox: 'sing-box 链式中转', client_chain: '客户端链式' },
         viewTitles: { nodes: '探针总览', routes: '链路编排', subscriptions: '订阅中心' },
         settings: null, panelURLDraft: '', settingsStatus: '', subscriptionStatus: '', publishedRoutes: null,
+        enrollRole: 'both',
 
         init() {
           this.refresh();
@@ -529,15 +561,20 @@
         get dialogTitle() {
           return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', install: '安装命令',
             remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路',
-            'route-remove': '删除链路', 'rotate-sub-token': '重置订阅密钥' }[this.mode] || '';
+            'route-remove': '删除链路', 'rotate-sub-token': '重置订阅密钥',
+            enroll: '一键接入新主机', 'rotate-enroll-token': '重置接入密钥' }[this.mode] || '';
         },
         get panelOrigin() { return this.settings?.panel_external_url || location.origin; },
+        installCommand(params) {
+          return "curl -fsSL '" + this.panelOrigin + "/install.sh?" + new URLSearchParams(params) + "' | sudo bash";
+        },
+        get enrollCommand() {
+          if (!this.settings?.enroll_token) return '';
+          return this.installCommand({ enroll: this.settings.enroll_token, role: this.enrollRole });
+        },
         get setupCommand() {
           if (!this.setup) return '';
-          if (this.mode === 'install') {
-            const query = new URLSearchParams({ token: this.setup.token });
-            return "curl -fsSL '" + this.panelOrigin + "/install.sh?" + query + "' | sudo bash";
-          }
+          if (this.mode === 'install') return this.installCommand({ token: this.setup.token });
           return './agent --server ' + location.origin + ' --token ' + this.setup.token;
         },
         async request(path, method = 'GET', data) {
@@ -614,6 +651,7 @@
           this.$nextTick(() => {
             if (this.mode === 'login') this.$refs.password.focus();
             if (this.mode === 'edit') this.$refs.name.focus();
+            if (this.mode === 'enroll') this.$refs.enrollRole.focus();
             if (this.mode === 'route-edit') this.$refs.routeName.focus();
           });
         },
@@ -648,6 +686,30 @@
             await this.request('/api/logout', 'POST');
             this.requireLogin();
           }, '退出失败，请重试。');
+        },
+        openEnroll() {
+          return this.action(async () => {
+            this.settings = await this.request('/api/settings');
+            this.copyStatus = '';
+            this.show('enroll');
+          }, '无法获取接入命令。');
+        },
+        rotateEnrollToken() {
+          return this.action(async () => {
+            this.settings = await this.request('/api/settings/enroll-token/rotate', 'POST');
+            this.copyStatus = '已生成新的接入命令';
+            this.show('enroll');
+          }, '无法重置接入密钥。');
+        },
+        async copyEnrollCommand() {
+          this.copyStatus = await this.copyField(this.$refs.enrollCommand);
+        },
+        geoLabel(node) {
+          const code = node.country_code || '';
+          const flag = /^[A-Z]{2}$/.test(code)
+            ? String.fromCodePoint(...Array.from(code, letter => 0x1F1E6 + letter.charCodeAt(0) - 65))
+            : '';
+          return [[flag, code].filter(Boolean).join(' '), node.isp].filter(Boolean).join(' · ');
         },
         edit(node = null) {
           this.target = node;

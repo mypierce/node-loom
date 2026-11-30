@@ -97,6 +97,7 @@ func (s *server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.Remove(id)
+	delete(s.geoAttempted, id)
 	s.hub.ConfigChanged(entries...)
 	w.WriteHeader(http.StatusNoContent)
 }

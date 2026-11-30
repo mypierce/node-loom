@@ -2,10 +2,12 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 
 	"pulse-relay/internal/db"
 	"pulse-relay/scripts"
@@ -13,14 +15,44 @@ import (
 
 func (s *server) installAgent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	node, err := s.store.NodeByToken(ctx, r.URL.Query().Get("token"))
-	if errors.Is(err, db.ErrNotFound) {
-		writeError(w, http.StatusUnauthorized, "invalid node token")
-		return
-	}
-	if err != nil {
-		handleDBError(w, err)
-		return
+	query := r.URL.Query()
+	var data struct{ PanelURL, NodeToken, EnrollJSON string }
+	if query.Has("enroll") {
+		if query.Has("token") {
+			writeError(w, http.StatusBadRequest, "specify one installer token")
+			return
+		}
+		token := query.Get("enroll")
+		if !s.checkEnrollmentToken(w, ctx, token) {
+			return
+		}
+		role, name := strings.TrimSpace(query.Get("role")), strings.TrimSpace(query.Get("name"))
+		if !validEnrollRole(role) {
+			handleDBError(w, db.ErrNodeRole)
+			return
+		}
+		if len(name) > 512 {
+			writeError(w, http.StatusBadRequest, "name is too long")
+			return
+		}
+		// Encode administrator-supplied text as JSON before embedding it in Bash.
+		payload, err := json.Marshal(map[string]string{"enroll_token": token, "role": role, "name": name})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "installer rendering failed")
+			return
+		}
+		data.EnrollJSON = strings.TrimSuffix(string(payload), "}")
+	} else {
+		node, err := s.store.NodeByToken(ctx, query.Get("token"))
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "invalid node token")
+			return
+		}
+		if err != nil {
+			handleDBError(w, err)
+			return
+		}
+		data.NodeToken = node.Token
 	}
 	setting, err := s.store.Setting(ctx, db.PanelExternalURL)
 	if err != nil {
@@ -42,7 +74,7 @@ func (s *server) installAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body bytes.Buffer
-	data := struct{ PanelURL, NodeToken string }{origin, node.Token}
+	data.PanelURL = origin
 	if err := scripts.InstallAgent.Execute(&body, data); err != nil {
 		slog.Error("render agent installer", "error", err)
 		writeError(w, http.StatusInternalServerError, "installer rendering failed")

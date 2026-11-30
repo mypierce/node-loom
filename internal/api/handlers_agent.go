@@ -13,6 +13,7 @@ import (
 
 	"pulse-relay/internal/compiler"
 	"pulse-relay/internal/db"
+	"pulse-relay/internal/geoip"
 	"pulse-relay/internal/proto"
 )
 
@@ -100,6 +101,16 @@ func (s *server) registerAgent(ctx context.Context, node db.Node, conn *websocke
 	if err != nil {
 		return nil, err
 	}
+	// Agents discover addresses on local interfaces. Keep the externally
+	// discovered enrollment addresses when an interface is behind NAT.
+	if current.MachineID != "" {
+		if report.IPv4 == "" {
+			report.IPv4 = current.PublicIPv4
+		}
+		if report.IPv6 == "" {
+			report.IPv6 = current.PublicIPv6
+		}
+	}
 	var entries []string
 	if current.PublicIPv4 != report.IPv4 || current.PublicIPv6 != report.IPv6 {
 		entries, err = s.store.DependentEntries(ctx, node.ID, "")
@@ -111,7 +122,23 @@ func (s *server) registerAgent(ctx context.Context, node db.Node, conn *websocke
 		return nil, err
 	}
 	s.hub.ConfigChanged(entries...)
+	if (current.CountryCode == "" || current.ISP == "") && !s.geoAttempted[node.ID] &&
+		(geoip.PublicIP(report.IPv4).IsValid() || geoip.PublicIP(report.IPv6).IsValid()) {
+		s.geoAttempted[node.ID] = true
+		go s.backfillGeoIP(node.ID, report.IPv4, report.IPv6)
+	}
 	return s.hub.Attach(node.ID, conn, report), nil
+}
+
+func (s *server) backfillGeoIP(id, ipv4, ipv6 string) {
+	location := s.lookupGeoIP(s.ctx, ipv4, ipv6)
+	if location == (db.NodeGeoIP{}) {
+		return
+	}
+	if err := s.store.UpdateNodeGeoIP(s.ctx, id, location); err != nil &&
+		!errors.Is(err, db.ErrNotFound) && s.ctx.Err() == nil {
+		slog.Warn("save node GeoIP", "node_id", id, "error", err)
+	}
 }
 
 func (s *server) readAgentMessage(conn *websocket.Conn, id string) bool {
