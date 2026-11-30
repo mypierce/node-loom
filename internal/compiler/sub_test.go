@@ -271,3 +271,62 @@ func checkShareLink(t *testing.T, link *url.URL, inbound db.Inbound) {
 		}
 	}
 }
+
+func TestDualStackSubscriptionExportsIPv4AndIPv6(t *testing.T) {
+	inbound := subscriptionTestCredentials(t, generatedInbounds(t)[0], "dual")
+	inbound.ID, inbound.NodeID = "in-dual", "node-dual"
+	landing := subscriptionTestCredentials(t, generatedInbounds(t)[1], "landing")
+	landing.ID, landing.NodeID = "in-landing", "node-landing"
+	inputs := db.SubscriptionInputs{
+		Routes: []db.Route{
+			{ID: "r-direct", RouteFields: db.RouteFields{Name: "双栈直连", Mode: db.Direct, Enabled: true, EntryNodeID: inbound.NodeID, EntryInboundID: inbound.ID}},
+			{ID: "r-realm", RouteFields: db.RouteFields{Name: "双栈转发", Mode: db.RelayRealm, Enabled: true, EntryNodeID: inbound.NodeID, EntryListenPort: 30443, LandingNodeID: landing.NodeID, LandingInboundID: landing.ID}},
+			{ID: "r-chain", RouteFields: db.RouteFields{Name: "双栈链式", Mode: db.ClientChain, Enabled: true, EntryNodeID: inbound.NodeID, EntryInboundID: inbound.ID, LandingNodeID: landing.NodeID, LandingInboundID: landing.ID}},
+		},
+		Nodes: map[string]db.Node{
+			inbound.NodeID: {PublicIPv4: "198.51.100.10", PublicIPv6: "2001:db8::10"},
+			landing.NodeID: {PublicIPv4: "203.0.113.20"},
+		},
+		Inbounds: map[string]db.Inbound{inbound.ID: inbound, landing.ID: landing},
+	}
+
+	preview := PreviewSubscription(inputs)
+	if len(preview) != 6 {
+		t.Fatalf("expected 6 preview routes (IPv4 + IPv6 for each route), got %d: %+v", len(preview), preview)
+	}
+	wantNames := []string{"双栈直连 · IPv4", "双栈直连 · IPv6", "双栈转发 · IPv4", "双栈转发 · IPv6", "双栈链式 · IPv4", "双栈链式 · IPv6"}
+	for i, want := range wantNames {
+		if preview[i].Name != want {
+			t.Fatalf("preview[%d].Name = %q, want %q", i, preview[i].Name, want)
+		}
+	}
+
+	clash := readClashSubscription(t, inputs)
+	byName := map[string]map[string]any{}
+	for _, p := range clash.Proxies {
+		byName[p["name"].(string)] = p
+	}
+	if byName["双栈直连 · IPv4"]["server"] != "198.51.100.10" || byName["双栈直连 · IPv6"]["server"] != "2001:db8::10" ||
+		byName["双栈转发 · IPv4"]["server"] != "198.51.100.10" || byName["双栈转发 · IPv6"]["server"] != "2001:db8::10" {
+		t.Fatalf("unexpected Clash dual-stack servers: %+v", byName)
+	}
+	d4 := byName["双栈链式 · IPv4"]["dialer-proxy"].(string)
+	d6 := byName["双栈链式 · IPv6"]["dialer-proxy"].(string)
+	if d4 == d6 || byName[d4]["server"] != "198.51.100.10" || byName[d6]["server"] != "2001:db8::10" {
+		t.Fatalf("unexpected ClientChain dialer-proxy servers: d4=%q(%v) d6=%q(%v)", d4, byName[d4], d6, byName[d6])
+	}
+
+	uriBytes, meta, err := CompileURISubscription(inputs)
+	if err != nil || meta.SkippedCount != 2 {
+		t.Fatalf("unexpected URI result: err=%v meta=%+v", err, meta)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(string(uriBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(decoded)), "\n")
+	if len(lines) != 4 || !strings.Contains(lines[0], "@198.51.100.10:") || !strings.Contains(lines[1], "@[2001:db8::10]:") ||
+		!strings.Contains(lines[2], "@198.51.100.10:30443") || !strings.Contains(lines[3], "@[2001:db8::10]:30443") {
+		t.Fatalf("unexpected dual-stack share links: %v", lines)
+	}
+}

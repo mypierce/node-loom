@@ -43,6 +43,7 @@
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
     .empty { border: 1px dashed var(--line); border-radius: 12px; }
     .badge { border: 1px solid var(--line); border-radius: 5px; padding: 0.1rem 0.45rem; overflow-wrap: anywhere; }
+    .badge.nat { border-color: #8a6c34; color: #f3c677; }
     .dot { display: inline-block; width: .5rem; height: .5rem; background: currentColor; border-radius: 50%; }
     .rule { border-top: 1px solid var(--line); }
     .reading { font-size: .83rem; }
@@ -121,6 +122,7 @@
                 <h2 class="wrap text-lg font-semibold" x-text="node.name"></h2>
                 <div class="muted mt-2 flex flex-wrap items-center gap-2 text-xs">
                   <span class="badge" x-text="roleLabel(node.role)"></span>
+                  <span class="badge nat" x-show="node.is_nat" :title="natDetail(node)">NAT</span>
                   <span class="badge" x-show="node.country_code || node.isp" :title="node.country || ''" x-text="geoLabel(node)"></span>
                   <span class="wrap" x-show="node.region" x-text="node.region"></span>
                   <span class="mono" x-show="node.arch" x-text="node.arch"></span>
@@ -1366,7 +1368,9 @@
             return this.formatEndpoint(node?.server, port);
           }
           const node = this.nodes.find(node => node.id === route[side + '_node_id']);
-          return this.formatEndpoint(node?.override_host || node?.public_ipv4 || node?.public_ipv6, port);
+          if (!node || !port) return '';
+          if (node.override_host) return this.formatEndpoint(node.override_host, port);
+          return [node.public_ipv4, node.public_ipv6].filter(Boolean).map(host => this.formatEndpoint(host, port)).join(' · ');
         },
         formatEndpoint(host, port) {
           if (!host || !port) return '';
@@ -1455,7 +1459,17 @@
           return messages[error.message] || error.message;
         },
         roleLabel(role) { return { line: '线路', landing: '落地', both: '双角色' }[role] || role; },
-        address(node) { return node.override_host || [node.public_ipv4, node.public_ipv6].filter(Boolean).join(' · '); },
+        natDetail(node) {
+          if (!node?.is_nat) return '';
+          if (node.local_ipv4 && node.public_ipv4) return 'NAT 映射：本机 ' + node.local_ipv4 + ' → 公网 ' + node.public_ipv4;
+          return node.local_ipv4 ? 'NAT（本机 IPv4：' + node.local_ipv4 + '）' : 'NAT';
+        },
+        address(node) {
+          if (node.override_host) return node.override_host;
+          const parts = [node.public_ipv4, node.public_ipv6].filter(Boolean);
+          if (node.is_nat && node.local_ipv4) parts.push('内网 ' + node.local_ipv4);
+          return parts.join(' · ');
+        },
         bytes(value) {
           if (value == null) return '—';
           const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'];

@@ -59,9 +59,9 @@ func (e subscriptionEndpoint) protocol() string {
 
 func (e subscriptionEndpoint) dialerKey() string {
 	if e.external != nil {
-		return "external:" + e.external.ID
+		return "external:" + e.external.ID + "@" + e.address()
 	}
-	return "managed:" + e.inbound.ID
+	return "managed:" + e.inbound.ID + "@" + e.address()
 }
 
 func (e subscriptionEndpoint) outbound(tag string) (singboxOutbound, error) {
@@ -94,8 +94,13 @@ func subscriptionRoutes(inputs db.SubscriptionInputs) ([]subscriptionRoute, prox
 			continue
 		}
 		endpoint := managedEndpoint(inputs.Nodes[route.EntryNodeID], inputs.Inbounds[route.EntryInboundID])
+		hosts := ConnectionHosts(inputs.Nodes[route.EntryNodeID])
 		if route.EntryType == db.External {
 			endpoint = externalEndpoint(inputs.ExternalNodes[route.EntryExternalID])
+			hosts = []HostVariant{{Host: endpoint.host}}
+		}
+		if len(hosts) == 0 {
+			continue
 		}
 		// Both server-side relay modes also need a reachable landing address.
 		var upstream subscriptionEndpoint
@@ -112,25 +117,38 @@ func subscriptionRoutes(inputs db.SubscriptionInputs) ([]subscriptionRoute, prox
 			switch route.Mode {
 			case db.RelayRealm:
 				endpoint = remote
-				endpoint.host, endpoint.port = ConnectionHost(inputs.Nodes[route.EntryNodeID]), route.EntryListenPort
+				endpoint.port = route.EntryListenPort
 			case db.ClientChain:
 				upstream, endpoint = endpoint, remote
-				if !upstream.usable() {
-					continue
-				}
 			}
 		default:
 			continue
 		}
-		if !endpoint.usable() {
-			continue
+		for _, hv := range hosts {
+			ep, up := endpoint, upstream
+			if route.Mode == db.ClientChain {
+				up.host = hv.Host
+				if !up.usable() {
+					continue
+				}
+			} else {
+				ep.host = hv.Host
+			}
+			if !ep.usable() {
+				continue
+			}
+			id, displayName := route.ID, route.Name
+			if hv.Family != "" {
+				id = route.ID + ":" + strings.ToLower(hv.Family)
+				displayName = route.Name + " · " + hv.Family
+			}
+			routes = append(routes, subscriptionRoute{
+				PublishedRoute: PublishedRoute{ID: id, Name: names.take(displayName), Mode: route.Mode,
+					Protocol: ep.protocol(), Address: ep.address(),
+					URI: route.Mode != db.ClientChain && ep.protocol() != db.SOCKS5 && ep.protocol() != db.HTTPProxy},
+				endpoint: ep, upstream: up,
+			})
 		}
-		routes = append(routes, subscriptionRoute{
-			PublishedRoute: PublishedRoute{ID: route.ID, Name: names.take(route.Name), Mode: route.Mode,
-				Protocol: endpoint.protocol(), Address: endpoint.address(),
-				URI: route.Mode != db.ClientChain && endpoint.protocol() != db.SOCKS5 && endpoint.protocol() != db.HTTPProxy},
-			endpoint: endpoint, upstream: upstream,
-		})
 	}
 	return routes, names
 }

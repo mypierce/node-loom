@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ var (
 	ErrNotFound = errors.New("not found")
 	ErrNodeName = errors.New("node name is required")
 	ErrNodeRole = errors.New("role must be line, landing, or both")
+	cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 )
 
 type Node struct {
@@ -21,11 +23,33 @@ type Node struct {
 	Token      string `json:"-"`
 	PublicIPv4 string `json:"public_ipv4"`
 	PublicIPv6 string `json:"public_ipv6"`
+	LocalIPv4  string `json:"local_ipv4"`
+	IsNAT      bool   `json:"is_nat"`
 	Arch       string `json:"arch"`
 	MachineID  string `json:"-"`
 	CreatedAt  int64  `json:"created_at"`
 	NodeFields
 	NodeGeoIP
+}
+
+// IsNAT reports whether the node appears to be behind IPv4 NAT based on its
+// local interface IPv4 and externally observed public IPv4.
+func IsNAT(localIPv4, publicIPv4 string) bool {
+	local, err := netip.ParseAddr(strings.TrimSpace(localIPv4))
+	if err != nil {
+		return false
+	}
+	local = local.Unmap()
+	if !local.Is4() {
+		return false
+	}
+	if pub, err := netip.ParseAddr(strings.TrimSpace(publicIPv4)); err == nil {
+		pub = pub.Unmap()
+		if pub.Is4() {
+			return local != pub
+		}
+	}
+	return local.IsPrivate() || cgnatPrefix.Contains(local)
 }
 
 type NodeGeoIP struct {
@@ -47,7 +71,7 @@ type Setting struct {
 }
 
 const nodeColumns = `id, token, name, role, COALESCE(region, ''), COALESCE(tags, ''),
-	COALESCE(public_ipv4, ''), COALESCE(public_ipv6, ''), COALESCE(arch, ''),
+	COALESCE(public_ipv4, ''), COALESCE(public_ipv6, ''), COALESCE(local_ipv4, ''), COALESCE(arch, ''),
 	COALESCE(override_host, ''), created_at, COALESCE(machine_id, ''),
 	COALESCE(country_code, ''), COALESCE(country, ''), COALESCE(isp, '')`
 
@@ -94,11 +118,12 @@ func (s *Store) CreateNode(ctx context.Context, fields NodeFields) (Node, error)
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	err := row.Scan(&n.ID, &n.Token, &n.Name, &n.Role, &n.Region, &n.Tags,
-		&n.PublicIPv4, &n.PublicIPv6, &n.Arch, &n.OverrideHost, &n.CreatedAt,
+		&n.PublicIPv4, &n.PublicIPv6, &n.LocalIPv4, &n.Arch, &n.OverrideHost, &n.CreatedAt,
 		&n.MachineID, &n.CountryCode, &n.Country, &n.ISP)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
+	n.IsNAT = IsNAT(n.LocalIPv4, n.PublicIPv4)
 	return n, err
 }
 
@@ -135,9 +160,9 @@ func (s *Store) UpdateNode(ctx context.Context, id string, fields NodeFields) (N
 		WHERE id = ? RETURNING `+nodeColumns, fields.Name, fields.Role, fields.Region, fields.Tags, fields.OverrideHost, id))
 }
 
-func (s *Store) UpdateRegistration(ctx context.Context, id, token, arch, ipv4, ipv6 string) error {
-	return requireRow(s.ExecContext(ctx, "UPDATE nodes SET arch = ?, public_ipv4 = ?, public_ipv6 = ? WHERE id = ? AND token = ?",
-		arch, ipv4, ipv6, id, token))
+func (s *Store) UpdateRegistration(ctx context.Context, id, token, arch, ipv4, ipv6, localIPv4 string) error {
+	return requireRow(s.ExecContext(ctx, "UPDATE nodes SET arch = ?, public_ipv4 = ?, public_ipv6 = ?, local_ipv4 = COALESCE(NULLIF(?, ''), local_ipv4) WHERE id = ? AND token = ?",
+		arch, ipv4, ipv6, localIPv4, id, token))
 }
 
 func (s *Store) DeleteNode(ctx context.Context, id string) error {

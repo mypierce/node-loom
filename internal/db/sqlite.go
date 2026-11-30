@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     tags TEXT DEFAULT '',
     public_ipv4 TEXT DEFAULT '',
     public_ipv6 TEXT DEFAULT '',
+    local_ipv4 TEXT DEFAULT '',
     arch TEXT DEFAULT '',
     override_host TEXT DEFAULT '',
     machine_id TEXT DEFAULT '',
@@ -170,7 +171,7 @@ func migrateNodeGeoIP(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, name := range []string{"machine_id", "country_code", "country", "isp"} {
+	for _, name := range []string{"machine_id", "country_code", "country", "isp", "local_ipv4"} {
 		if !columns[name] {
 			if _, err := tx.ExecContext(ctx, "ALTER TABLE nodes ADD COLUMN "+name+" TEXT DEFAULT ''"); err != nil {
 				return err

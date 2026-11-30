@@ -29,6 +29,7 @@ type Register struct {
 	Arch           string `json:"arch"`
 	IPv4           string `json:"ipv4"`
 	IPv6           string `json:"ipv6"`
+	LocalIPv4      string `json:"local_ipv4,omitempty"`
 	SingboxVersion string `json:"singbox_version"`
 	RealmVersion   string `json:"realm_version"`
 }

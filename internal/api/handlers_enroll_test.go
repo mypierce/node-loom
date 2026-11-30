@@ -55,12 +55,12 @@ func TestEnrollAgentIdempotencyAndRotation(t *testing.T) {
 		created.NodeGeoIP != (db.NodeGeoIP{CountryCode: "KR", Country: "South Korea", ISP: "Oracle"}) {
 		t.Fatalf("unexpected new node: %+v", created)
 	}
-	input.Name, input.Role, input.Arch, input.IPv4 = "Changed", "line", "arm64", "8.8.4.4"
+	input.Name, input.Role, input.Arch, input.IPv4, input.LocalIPv4 = "Changed", "line", "arm64", "8.8.4.4", "10.0.0.15"
 	if got := call(input, 200); got != created {
 		t.Fatalf("repeat enrollment changed the returned node: %+v", got)
 	}
 	node, err := store.NodeByMachineID(t.Context(), input.MachineID)
-	if err != nil || node.PublicIPv4 != "8.8.4.4" || node.Arch != "arm64" || node.Role != "both" {
+	if err != nil || node.PublicIPv4 != "8.8.4.4" || node.LocalIPv4 != "10.0.0.15" || !node.IsNAT || node.Arch != "arm64" || node.Role != "both" {
 		t.Fatalf("stored enrolled node = %+v, %v", node, err)
 	}
 	if nodes, err := store.ListNodes(t.Context()); err != nil || len(nodes) != 1 {

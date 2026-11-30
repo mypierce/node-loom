@@ -124,7 +124,10 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	defer stop()
 
 	ipv4, ipv6 := publicAddresses()
-	registration := proto.Register{Hostname: name, OS: runtime.GOOS, Arch: runtime.GOARCH, IPv4: ipv4, IPv6: ipv6}
+	registration := proto.Register{
+		Hostname: name, OS: runtime.GOOS, Arch: runtime.GOARCH,
+		IPv4: ipv4, IPv6: ipv6, LocalIPv4: localIPv4Address(),
+	}
 	if err := writeMessage(conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: registration}); err != nil {
 		return false, err
 	}
@@ -227,4 +230,30 @@ func publicAddresses() (ipv4, ipv6 string) {
 		}
 	}
 	return ipv4, ipv6
+}
+
+func localIPv4Address() string {
+	if conn, err := net.Dial("udp4", "1.1.1.1:80"); err == nil {
+		defer conn.Close()
+		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+			if ip, ok := netip.AddrFromSlice(addr.IP); ok {
+				ip = ip.Unmap()
+				if ip.Is4() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+					return ip.String()
+				}
+			}
+		}
+	}
+	addresses, _ := net.InterfaceAddrs()
+	for _, address := range addresses {
+		prefix, err := netip.ParsePrefix(address.String())
+		if err != nil {
+			continue
+		}
+		ip := prefix.Addr().Unmap()
+		if ip.Is4() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified() {
+			return ip.String()
+		}
+	}
+	return ""
 }

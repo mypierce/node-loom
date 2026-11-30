@@ -87,18 +87,46 @@ func CompileNode(nodeID string, inbounds []db.Inbound, routes []db.Route, landin
 	return config, err
 }
 
-// ConnectionHost returns the node's preferred unbracketed host, if usable.
-func ConnectionHost(node db.Node) string {
-	for _, host := range []string{node.OverrideHost, node.PublicIPv4, node.PublicIPv6} {
-		host = strings.TrimSpace(host)
-		if inner, ok := strings.CutPrefix(host, "["); ok {
-			if ip, ok := strings.CutSuffix(inner, "]"); ok && net.ParseIP(ip) != nil {
-				host = ip
-			}
-		}
-		if validHost(host) {
-			return host
+type HostVariant struct {
+	Family string
+	Host   string
+}
+
+func normalizeHost(raw string) (string, bool) {
+	host := strings.TrimSpace(raw)
+	if inner, ok := strings.CutPrefix(host, "["); ok {
+		if ip, ok := strings.CutSuffix(inner, "]"); ok && net.ParseIP(ip) != nil {
+			host = ip
 		}
 	}
-	return ""
+	return host, validHost(host)
+}
+
+// ConnectionHosts returns all usable connection endpoints for a node.
+// When override_host is unset and both public IPv4 and IPv6 exist, both families are returned.
+func ConnectionHosts(node db.Node) []HostVariant {
+	if host, ok := normalizeHost(node.OverrideHost); ok {
+		return []HostVariant{{Host: host}}
+	}
+	v4, ok4 := normalizeHost(node.PublicIPv4)
+	v6, ok6 := normalizeHost(node.PublicIPv6)
+	switch {
+	case ok4 && ok6:
+		return []HostVariant{{Family: "IPv4", Host: v4}, {Family: "IPv6", Host: v6}}
+	case ok4:
+		return []HostVariant{{Host: v4}}
+	case ok6:
+		return []HostVariant{{Host: v6}}
+	default:
+		return nil
+	}
+}
+
+// ConnectionHost returns the node's preferred unbracketed host, if usable.
+func ConnectionHost(node db.Node) string {
+	hosts := ConnectionHosts(node)
+	if len(hosts) == 0 {
+		return ""
+	}
+	return hosts[0].Host
 }

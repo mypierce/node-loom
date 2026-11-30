@@ -47,10 +47,10 @@ func TestSubscriptionAPIAndTokenRotation(t *testing.T) {
 	entry, entryInbound := createRouteNode(t, store, "Entry", 8443)
 	landing, landingInbound := createRouteNode(t, store, "Landing", 443)
 	ctx := t.Context()
-	if err := store.UpdateRegistration(ctx, entry.ID, entry.Token, "arm64", "", "2001:db8::10"); err != nil {
+	if err := store.UpdateRegistration(ctx, entry.ID, entry.Token, "arm64", "", "2001:db8::10", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UpdateRegistration(ctx, landing.ID, landing.Token, "amd64", "192.0.2.20", ""); err != nil {
+	if err := store.UpdateRegistration(ctx, landing.ID, landing.Token, "amd64", "192.0.2.20", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	direct := db.RouteFields{Name: "Direct", Mode: db.Direct, Enabled: true, EntryNodeID: entry.ID, EntryInboundID: entryInbound.ID}

@@ -103,13 +103,14 @@ func (s *server) registerAgent(ctx context.Context, node db.Node, conn *websocke
 	}
 	// Agents discover addresses on local interfaces. Keep the externally
 	// discovered enrollment addresses when an interface is behind NAT.
-	if current.MachineID != "" {
-		if report.IPv4 == "" {
-			report.IPv4 = current.PublicIPv4
-		}
-		if report.IPv6 == "" {
-			report.IPv6 = current.PublicIPv6
-		}
+	if report.IPv4 == "" && current.PublicIPv4 != "" {
+		report.IPv4 = current.PublicIPv4
+	}
+	if report.IPv6 == "" && current.PublicIPv6 != "" {
+		report.IPv6 = current.PublicIPv6
+	}
+	if report.LocalIPv4 == "" {
+		report.LocalIPv4 = current.LocalIPv4
 	}
 	var entries []string
 	if current.PublicIPv4 != report.IPv4 || current.PublicIPv6 != report.IPv6 {
@@ -118,7 +119,7 @@ func (s *server) registerAgent(ctx context.Context, node db.Node, conn *websocke
 			return nil, err
 		}
 	}
-	if err := s.store.UpdateRegistration(ctx, node.ID, node.Token, report.Arch, report.IPv4, report.IPv6); err != nil {
+	if err := s.store.UpdateRegistration(ctx, node.ID, node.Token, report.Arch, report.IPv4, report.IPv6, report.LocalIPv4); err != nil {
 		return nil, err
 	}
 	s.hub.ConfigChanged(entries...)

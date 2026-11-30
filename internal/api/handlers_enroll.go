@@ -23,6 +23,7 @@ type enrollRequest struct {
 	Name        string `json:"name"`
 	IPv4        string `json:"ipv4"`
 	IPv6        string `json:"ipv6"`
+	LocalIPv4   string `json:"local_ipv4"`
 }
 
 type enrollResponse struct {
@@ -63,7 +64,8 @@ func (s *server) enrollAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	ipv4, ok4 := enrollIP(input.IPv4, true)
 	ipv6, ok6 := enrollIP(input.IPv6, false)
-	if !ok4 || !ok6 {
+	localIPv4, okLocal4 := enrollIP(input.LocalIPv4, true)
+	if !ok4 || !ok6 || !okLocal4 {
 		writeError(w, http.StatusBadRequest, "invalid ipv4 or ipv6 address")
 		return
 	}
@@ -117,7 +119,7 @@ func (s *server) enrollAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	node, err = s.store.EnrollNode(ctx, fields, input.MachineID, strings.TrimSpace(input.Arch), ipv4, ipv6, location)
+	node, err = s.store.EnrollNode(ctx, fields, input.MachineID, strings.TrimSpace(input.Arch), ipv4, ipv6, localIPv4, location)
 	if err != nil {
 		handleDBError(w, err)
 		return

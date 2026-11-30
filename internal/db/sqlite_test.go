@@ -58,13 +58,17 @@ func TestNodeCRUDAndSchema(t *testing.T) {
 	if _, err := store.UpdateNode(ctx, first.ID, NodeFields{Name: "Seoul", Role: "other"}); !errors.Is(err, ErrNodeRole) {
 		t.Fatalf("update invalid role: %v", err)
 	}
-	if err := store.UpdateRegistration(ctx, first.ID, first.Token, "arm64", "", "2001:db8::7"); err != nil {
+	if err := store.UpdateRegistration(ctx, first.ID, first.Token, "arm64", "", "2001:db8::7", "10.0.0.7"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.UpdateNode(ctx, first.ID, NodeFields{Name: "Seoul 2", Role: "line", OverrideHost: "probe.example"})
 	if err != nil || got.Token != first.Token || got.Role != "line" || got.OverrideHost != "probe.example" ||
-		got.Name != "Seoul 2" || got.Arch != "arm64" || got.PublicIPv6 != "2001:db8::7" || got.CreatedAt != first.CreatedAt {
+		got.Name != "Seoul 2" || got.Arch != "arm64" || got.PublicIPv6 != "2001:db8::7" ||
+		got.LocalIPv4 != "10.0.0.7" || !got.IsNAT || got.CreatedAt != first.CreatedAt {
 		t.Fatalf("updated node = %+v, err = %v", got, err)
+	}
+	if IsNAT("203.0.113.5", "203.0.113.5") || !IsNAT("192.168.1.5", "203.0.113.5") || !IsNAT("100.64.1.2", "") || IsNAT("", "203.0.113.5") {
+		t.Fatal("unexpected IsNAT classification")
 	}
 
 	const insertInbound = `INSERT INTO inbounds (id, node_id, name, protocol, listen_port, config_json, created_at)

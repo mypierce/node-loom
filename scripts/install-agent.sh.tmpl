@@ -6,7 +6,7 @@ enroll() {
     local panel=$1 arch=$2 work_dir=$3
     local payload={{shellQuote .EnrollJSON}}
     local machine_file=/etc/nodeloom/machine-id legacy_machine_file=/etc/pulserelay/machine-id
-    local machine_id hostname ipv4 ipv6 response
+    local machine_id hostname ipv4 ipv6 local_ipv4 response
     local token_pattern='"node_token"[[:space:]]*:[[:space:]]*"([A-Z2-7]+)"'
 
     if [[ ! -e "$machine_file" ]]; then
@@ -50,9 +50,19 @@ enroll() {
     if wait "$ipv6_pid"; then ipv6=$(cat "$work_dir/ipv6"); fi
     if [[ ! "$ipv4" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then ipv4=''; fi
     if [[ ! "$ipv6" =~ ^[a-fA-F0-9:]+$ || "$ipv6" != *:* ]]; then ipv6=''; fi
+    local_ipv4=''
+    if command -v ip >/dev/null; then
+        local_ipv4=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1 || true)
+    fi
+    if [[ ! "$local_ipv4" =~ ^[0-9]+(\.[0-9]+){3}$ || "$local_ipv4" == 127.* ]]; then
+        local_ipv4=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -v '^127\.' | head -n1 || true)
+    fi
+    if [[ ! "$local_ipv4" =~ ^[0-9]+(\.[0-9]+){3}$ || "$local_ipv4" == 127.* ]]; then
+        local_ipv4=''
+    fi
 
-    response=$(printf '%s,"machine_id":"%s","hostname":"%s","os":"linux","arch":"%s","ipv4":"%s","ipv6":"%s"}' \
-        "$payload" "$machine_id" "$hostname" "$arch" "$ipv4" "$ipv6" |
+    response=$(printf '%s,"machine_id":"%s","hostname":"%s","os":"linux","arch":"%s","ipv4":"%s","ipv6":"%s","local_ipv4":"%s"}' \
+        "$payload" "$machine_id" "$hostname" "$arch" "$ipv4" "$ipv6" "$local_ipv4" |
         curl --proto '=http,https' -fsS --max-time 15 -H 'Content-Type: application/json' \
             --data-binary @- "$panel/api/agent/enroll") || return 1
     if [[ ! "$response" =~ $token_pattern ]]; then
