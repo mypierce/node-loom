@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -231,20 +230,13 @@ esac
 		return status.SyncStatus == hub.SyncSynced && status.SyncVersion == initial && status.SyncError == ""
 	})
 
-	// Reality keygen with empty SNI + creating an inbound with auto_direct_route.
+	// Reality keygen with empty SNI returns a valid random Reality configuration.
 	realityKeygen := decodeBody[struct {
 		Protocol string          `json:"protocol"`
 		Config   json.RawMessage `json:"config_json"`
 	}](t, doRequest(t, panel, "POST", "/api/tools/keygen", `{"protocol":"vless-reality"}`, session, 200))
 	if realityKeygen.Protocol != db.VLESSReality || compiler.ValidateParameters(realityKeygen.Protocol, realityKeygen.Config) != nil {
 		t.Fatalf("reality keygen invalid: %+v", realityKeygen)
-	}
-	autoPayload := fmt.Sprintf(`{"name":"Reality-Auto","protocol":"vless-reality","listen_port":34443,"config_json":%s,"enabled":true,"auto_direct_route":true}`, realityKeygen.Config)
-	autoInbound := decodeBody[db.Inbound](t, doRequest(t, panel, "POST", path, autoPayload, session, 201))
-	routes := decodeBody[[]db.RouteTopology](t, doRequest(t, panel, "GET", "/api/routes", "", session, 200))
-	if len(routes) != 1 || routes[0].Mode != db.Direct || routes[0].EntryInboundID != autoInbound.ID ||
-		routes[0].Name != node.Name+" · Reality-Auto" || !routes[0].Enabled {
-		t.Fatalf("expected auto-created direct route, got %+v", routes)
 	}
 }
 

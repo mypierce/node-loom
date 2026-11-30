@@ -548,10 +548,7 @@
             </label>
           </div>
           <div class="rule flex flex-wrap items-center justify-between gap-3 pt-3">
-            <div class="flex flex-wrap items-center gap-4">
-              <label class="flex items-center gap-2"><input x-model="draft.enabled" type="checkbox">启用入站</label>
-              <label x-show="!draft.id" class="flex items-center gap-2"><input x-model="draft.auto_direct_route" type="checkbox">同时在链路编排添加直连</label>
-            </div>
+            <label class="flex items-center gap-2"><input x-model="draft.enabled" type="checkbox">启用入站</label>
             <div class="flex flex-wrap gap-2">
               <button x-show="!draft.id" class="button" type="button" @click="randomizeNewService">随机端口 / SNI</button>
               <button class="button" type="button" @click="generateService(false)">一键生成密钥 / 配置</button>
@@ -744,7 +741,7 @@
   <noscript><p class="shell">请启用 JavaScript 以使用探针面板。</p></noscript>
 
   <script>
-    const emptyInbound = () => ({ name: '', protocol: 'vless-reality', listen_port: 443, enabled: true, auto_direct_route: true, config_json: {} });
+    const emptyInbound = () => ({ name: '', protocol: 'vless-reality', listen_port: 443, enabled: true, config_json: {} });
 
     const emptyRoute = () => ({ name: '', mode: 'direct', entry_node_id: '', entry_listen_port: '',
       entry_inbound_id: '', landing_node_id: '', landing_inbound_id: '', entry_type: 'managed',
@@ -1142,13 +1139,13 @@
           this.dialogError = '';
           this.serviceView = 'edit';
           if (inbound) {
-            this.draft = { ...inbound, auto_direct_route: false, config_json: { ...inbound.config_json } };
+            this.draft = { ...inbound, config_json: { ...inbound.config_json } };
             this.$nextTick(() => this.$refs.serviceName.focus());
             return;
           }
           const port = this.randomServicePort();
           this.draft = { name: 'VLESS-Reality-' + port, protocol: 'vless-reality', listen_port: port,
-            enabled: true, auto_direct_route: true, config_json: {} };
+            enabled: true, config_json: {} };
           this.$nextTick(() => this.$refs.serviceName.focus());
           return this.generateService(true);
         },
@@ -1197,15 +1194,12 @@
           return this.action(async () => {
             const { id } = this.draft;
             const path = id ? '/api/inbounds/' + id : '/api/nodes/' + this.serviceNode.id + '/inbounds';
-            const payload = this.servicePayload(this.draft);
-            if (!id) payload.auto_direct_route = !!this.draft.auto_direct_route;
-            const saved = await this.request(path, id ? 'PUT' : 'POST', payload);
+            const saved = await this.request(path, id ? 'PUT' : 'POST', this.servicePayload(this.draft));
             if (this.mode === 'services') {
               this.updateServices(saved);
               this.servicesLoaded = true;
               this.backToServices();
             }
-            this.routesLoaded = false;
             await this.refresh(true);
           }, '无法保存入站服务。');
         },

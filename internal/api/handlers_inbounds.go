@@ -5,39 +5,37 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"pulse-relay/internal/compiler"
 	"pulse-relay/internal/db"
 )
 
 type inboundRequest struct {
-	Name            string          `json:"name"`
-	Protocol        string          `json:"protocol"`
-	ListenPort      int             `json:"listen_port"`
-	ConfigJSON      json.RawMessage `json:"config_json"`
-	Enabled         *bool           `json:"enabled"`
-	AutoDirectRoute bool            `json:"auto_direct_route"`
+	Name       string          `json:"name"`
+	Protocol   string          `json:"protocol"`
+	ListenPort int             `json:"listen_port"`
+	ConfigJSON json.RawMessage `json:"config_json"`
+	Enabled    *bool           `json:"enabled"`
 }
 
-func readInbound(w http.ResponseWriter, r *http.Request) (db.InboundFields, bool, bool) {
+func readInbound(w http.ResponseWriter, r *http.Request) (db.InboundFields, bool) {
 	var request inboundRequest
 	if !readJSON(w, r, &request) {
-		return db.InboundFields{}, false, false
+		return db.InboundFields{}, false
 	}
 	fields := db.InboundFields{Name: request.Name, Protocol: request.Protocol, ListenPort: request.ListenPort,
 		ConfigJSON: request.ConfigJSON, Enabled: request.Enabled == nil || *request.Enabled}
 	if err := fields.Validate(); err != nil {
 		handleDBError(w, err)
-		return db.InboundFields{}, false, false
+		return db.InboundFields{}, false
 	}
 	if fields.Enabled {
 		if err := compiler.ValidateParameters(fields.Protocol, fields.ConfigJSON); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
-			return db.InboundFields{}, false, false
+			return db.InboundFields{}, false
 		}
 	}
-	return fields, request.AutoDirectRoute, true
+	return fields, true
 }
 
 func (s *server) listInbounds(w http.ResponseWriter, r *http.Request) {
@@ -55,49 +53,23 @@ func (s *server) listInbounds(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createInbound(w http.ResponseWriter, r *http.Request) {
-	fields, autoDirectRoute, ok := readInbound(w, r)
+	fields, ok := readInbound(w, r)
 	if !ok {
 		return
 	}
 	s.topologyMu.Lock()
 	defer s.topologyMu.Unlock()
-	ctx := r.Context()
-	inbound, err := s.store.CreateInbound(ctx, r.PathValue("id"), fields)
+	inbound, err := s.store.CreateInbound(r.Context(), r.PathValue("id"), fields)
 	if err != nil {
 		handleDBError(w, err)
 		return
-	}
-	if autoDirectRoute {
-		node, err := s.store.Node(ctx, inbound.NodeID)
-		if err != nil {
-			handleDBError(w, err)
-			return
-		}
-		routeName := strings.TrimSpace(inbound.Name)
-		if prefix := strings.TrimSpace(node.Name); prefix != "" && routeName != "" {
-			routeName = prefix + " · " + routeName
-		} else if prefix != "" {
-			routeName = prefix
-		}
-		if _, err := s.store.CreateRoute(ctx, db.RouteFields{
-			Name:           routeName,
-			Mode:           db.Direct,
-			EntryNodeID:    inbound.NodeID,
-			EntryInboundID: inbound.ID,
-			EntryType:      db.Managed,
-			LandingType:    db.Managed,
-			Enabled:        inbound.Enabled,
-		}); err != nil {
-			handleDBError(w, err)
-			return
-		}
 	}
 	s.hub.ConfigChanged(inbound.NodeID)
 	writeJSON(w, http.StatusCreated, inbound)
 }
 
 func (s *server) updateInbound(w http.ResponseWriter, r *http.Request) {
-	fields, _, ok := readInbound(w, r)
+	fields, ok := readInbound(w, r)
 	if !ok {
 		return
 	}
