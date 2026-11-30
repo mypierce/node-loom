@@ -23,7 +23,7 @@ services:
     container_name: node-loom
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "9420:8080"
     environment:
       - TZ=Asia/Shanghai
       - PULSERELAY_ADMIN_PASS=change_me_please
@@ -39,7 +39,7 @@ services:
 
 如果你通过自己新建的 Cloudflare Tunnel 将内网面板暴露到公网（例如 `https://panel.example.com`）：
 
-1. **Public Hostname 指向**：`HTTP` -> `http://<你的Docker宿主机内网IP>:8080`（需确保域名已开启 WebSockets，Cloudflare 默认开启）。
+1. **Public Hostname 指向**：`HTTP` -> `http://<你的Docker宿主机内网IP>:9420`（需确保域名已开启 WebSockets，Cloudflare 默认开启）。
 2. **设置外部访问地址（必做）**：首次通过域名登录后，进入 **「订阅中心」**，将 **「面板外部访问地址 (`panel_external_url`)」** 填写为 `https://你的域名` 并保存，这样一键安装命令和订阅地址才会自动使用 `https://` 与 `wss://`。
 3. **Cloudflare Access 放行提醒**：如域名启用了 Cloudflare Access 门禁，请务必放行 `/ws/agent`、`/api/agent/enroll`、`/install.sh`、`/dl/*` 与 `/sub/*`。
 

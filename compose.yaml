@@ -6,7 +6,7 @@ services:
     container_name: node-loom
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "9420:8080"
     environment:
       - TZ=Asia/Shanghai
       - PULSERELAY_ADMIN_PASS=change_me_please
