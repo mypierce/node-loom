@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"pulse-relay/internal/proto"
+	"pulse-relay/internal/version"
 )
 
 const (
@@ -127,6 +128,8 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	registration := proto.Register{
 		Hostname: name, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		IPv4: ipv4, IPv6: ipv6, LocalIPv4: localIPv4Address(),
+		AgentVersion: version.Current(),
+		AgentSHA256:  currentExecutableSHA256(),
 	}
 	if err := writeMessage(conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: registration}); err != nil {
 		return false, err
@@ -138,7 +141,7 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
-		readErr <- readConfigs(readCtx, conn, supervisor, acks)
+		readErr <- readConfigs(readCtx, endpoint, conn, supervisor, acks)
 	}()
 	defer func() {
 		cancelRead()
@@ -174,30 +177,42 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	}
 }
 
-func readConfigs(ctx context.Context, conn *websocket.Conn, supervisor *Supervisor, acks chan<- proto.ApplyAck) error {
+func readConfigs(ctx context.Context, endpoint string, conn *websocket.Conn, supervisor *Supervisor, acks chan<- proto.ApplyAck) error {
 	for ctx.Err() == nil {
 		var message proto.Message[json.RawMessage]
 		if err := conn.ReadJSON(&message); err != nil {
 			return err
 		}
-		if message.Type != proto.TypeApplyConfig {
-			continue
-		}
-		var config proto.ApplyConfig
-		if err := json.Unmarshal(message.Data, &config); err != nil {
-			return fmt.Errorf("decode apply_config: %w", err)
-		}
-		if config.Version == "" {
-			return errors.New("apply_config requires a version")
-		}
-		ack := proto.ApplyAck{Version: config.Version, Success: true}
-		if err := supervisor.Apply(ctx, config); err != nil {
-			ack.Success, ack.Error = false, err.Error()
-		}
-		select {
-		case acks <- ack:
-		case <-ctx.Done():
-			return ctx.Err()
+		switch message.Type {
+		case proto.TypeApplyConfig:
+			var config proto.ApplyConfig
+			if err := json.Unmarshal(message.Data, &config); err != nil {
+				return fmt.Errorf("decode apply_config: %w", err)
+			}
+			if config.Version == "" {
+				return errors.New("apply_config requires a version")
+			}
+			ack := proto.ApplyAck{Version: config.Version, Success: true}
+			if err := supervisor.Apply(ctx, config); err != nil {
+				ack.Success, ack.Error = false, err.Error()
+			}
+			select {
+			case acks <- ack:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case proto.TypeUpdateAgent:
+			if runtime.GOOS != "linux" {
+				continue
+			}
+			var update proto.UpdateAgent
+			if err := json.Unmarshal(message.Data, &update); err != nil {
+				slog.Warn("decode update_agent", "error", err)
+				continue
+			}
+			if err := applyAgentUpdate(ctx, endpoint, update, conn, supervisor); err != nil {
+				slog.Error("agent self-update failed", "version", update.Version, "error", err)
+			}
 		}
 	}
 	return ctx.Err()

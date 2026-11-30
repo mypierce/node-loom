@@ -12,6 +12,7 @@ const (
 	TypeMetrics     = "metrics"
 	TypeApplyAck    = "apply_ack"
 	TypeApplyConfig = "apply_config"
+	TypeUpdateAgent = "update_agent"
 
 	AgentPath       = "/ws/agent"
 	MetricsInterval = 3 * time.Second
@@ -32,6 +33,14 @@ type Register struct {
 	LocalIPv4      string `json:"local_ipv4,omitempty"`
 	SingboxVersion string `json:"singbox_version"`
 	RealmVersion   string `json:"realm_version"`
+	AgentVersion   string `json:"agent_version,omitempty"`
+	AgentSHA256    string `json:"agent_sha256,omitempty"`
+}
+
+type UpdateAgent struct {
+	Path    string `json:"path"`
+	SHA256  string `json:"sha256"`
+	Version string `json:"version"`
 }
 
 // PingProtocolQUIC indicates a UDP-only landing where TCP cannot measure latency.

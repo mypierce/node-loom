@@ -126,6 +126,7 @@
                   <span class="badge" x-show="node.country_code || node.isp" :title="node.country || ''" x-text="geoLabel(node)"></span>
                   <span class="wrap" x-show="node.region" x-text="node.region"></span>
                   <span class="mono" x-show="node.arch" x-text="node.arch"></span>
+                  <span class="badge mono" x-show="node.agent_version" :title="node.agent_update_available ? '检测到新版本，等待自动更新' : 'Agent 版本'" x-text="'Agent ' + node.agent_version + (node.agent_update_available ? ' ↻' : '')"></span>
                 </div>
               </div>
               <div class="flex shrink-0 flex-col items-end gap-2">

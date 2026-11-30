@@ -1,0 +1,95 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"pulse-relay/internal/proto"
+)
+
+func TestAgentDownloadURL(t *testing.T) {
+	got, err := agentDownloadURL("wss://panel.example.com:8443/ws/agent", "/dl/agent/amd64")
+	if err != nil {
+		t.Fatalf("agentDownloadURL: %v", err)
+	}
+	if got != "https://panel.example.com:8443/dl/agent/amd64" {
+		t.Fatalf("got %q", got)
+	}
+
+	got, err = agentDownloadURL("ws://127.0.0.1:9420/ws/agent", "/dl/agent/arm64")
+	if err != nil {
+		t.Fatalf("agentDownloadURL ws: %v", err)
+	}
+	if got != "http://127.0.0.1:9420/dl/agent/arm64" {
+		t.Fatalf("got %q", got)
+	}
+
+	if _, err := agentDownloadURL("wss://panel.example.com/ws/agent", "relative/path"); err == nil {
+		t.Fatal("expected error for non-rooted path")
+	}
+}
+
+func TestDownloadAndReplaceAgent(t *testing.T) {
+	newPayload := []byte("#!/bin/sh\necho new-agent\n")
+	sum := sha256.Sum256(newPayload)
+	newSHA := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dl/agent/amd64" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(newPayload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "nodeloom-agent")
+	if err := os.WriteFile(target, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mismatched SHA256 must fail and preserve the existing binary.
+	_, err := downloadAndReplaceAgent(context.Background(), srv.URL+"/ws/agent", proto.UpdateAgent{
+		Path:    "/dl/agent/amd64",
+		SHA256:  "0000000000000000000000000000000000000000000000000000000000000000",
+		Version: "test-bad",
+	}, target)
+	if err == nil {
+		t.Fatal("expected sha256 mismatch error")
+	}
+	gotOld, err := os.ReadFile(target)
+	if err != nil || string(gotOld) != "old-binary" {
+		t.Fatalf("expected old binary preserved, got %q (%v)", gotOld, err)
+	}
+
+	// Matching SHA256 replaces atomically and sets 0755 permissions.
+	gotPath, err := downloadAndReplaceAgent(context.Background(), srv.URL+"/ws/agent", proto.UpdateAgent{
+		Path:    "/dl/agent/amd64",
+		SHA256:  newSHA,
+		Version: "test-ok",
+	}, target)
+	if err != nil {
+		t.Fatalf("downloadAndReplaceAgent: %v", err)
+	}
+	if gotPath != target {
+		t.Fatalf("got path %q, want %q", gotPath, target)
+	}
+	gotNew, err := os.ReadFile(target)
+	if err != nil || string(gotNew) != string(newPayload) {
+		t.Fatalf("got content %q (%v)", gotNew, err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected executable permissions, got %v", info.Mode().Perm())
+	}
+}

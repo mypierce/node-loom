@@ -1,0 +1,156 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"pulse-relay/internal/proto"
+)
+
+const maxAgentBinaryBytes = 256 << 20
+
+func currentExecutableSHA256() string {
+	exePath, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	file, err := os.Open(exePath)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+func agentDownloadURL(wsEndpoint, downloadPath string) (string, error) {
+	if !strings.HasPrefix(downloadPath, "/") {
+		return "", fmt.Errorf("invalid update path %q", downloadPath)
+	}
+	u, err := url.Parse(wsEndpoint)
+	if err != nil {
+		return "", fmt.Errorf("parse server endpoint: %w", err)
+	}
+	switch u.Scheme {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	case "http", "https":
+	default:
+		return "", fmt.Errorf("unsupported endpoint scheme %q", u.Scheme)
+	}
+	u.Path = downloadPath
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
+
+func downloadAndReplaceAgent(ctx context.Context, wsEndpoint string, update proto.UpdateAgent, targetPath string) (string, error) {
+	expectedSHA := strings.ToLower(strings.TrimSpace(update.SHA256))
+	if expectedSHA == "" {
+		return "", errors.New("update_agent requires sha256")
+	}
+	downloadURL, err := agentDownloadURL(wsEndpoint, update.Path)
+	if err != nil {
+		return "", err
+	}
+	if targetPath == "" {
+		exePath, err := os.Executable()
+		if err != nil {
+			return "", fmt.Errorf("resolve executable path: %w", err)
+		}
+		if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+			exePath = resolved
+		}
+		targetPath = exePath
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return "", err
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("download agent binary: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download agent binary: HTTP %d", resp.StatusCode)
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(targetPath), ".nodeloom-agent-update-*")
+	if err != nil {
+		return "", fmt.Errorf("create staging binary: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	limited := io.LimitReader(resp.Body, maxAgentBinaryBytes+1)
+	written, err := io.Copy(io.MultiWriter(tmp, hasher), limited)
+	if err != nil {
+		return "", fmt.Errorf("write staging binary: %w", err)
+	}
+	if written > maxAgentBinaryBytes {
+		return "", errors.New("downloaded agent binary exceeds size limit")
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close staging binary: %w", err)
+	}
+
+	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	if actualSHA != expectedSHA {
+		return "", fmt.Errorf("sha256 mismatch: got %s, want %s", actualSHA, expectedSHA)
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return "", fmt.Errorf("chmod staging binary: %w", err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return "", fmt.Errorf("replace agent binary: %w", err)
+	}
+	cleanup = false
+	return targetPath, nil
+}
+
+func applyAgentUpdate(ctx context.Context, wsEndpoint string, update proto.UpdateAgent, conn *websocket.Conn, supervisor *Supervisor) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	exePath, err := downloadAndReplaceAgent(ctx, wsEndpoint, update, "")
+	if err != nil {
+		return err
+	}
+	slog.Info("restarting agent after self-update", "version", update.Version, "path", exePath)
+	_ = conn.Close()
+	if supervisor != nil {
+		supervisor.Close()
+	}
+	return syscall.Exec(exePath, os.Args, os.Environ())
+}

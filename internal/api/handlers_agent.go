@@ -15,6 +15,7 @@ import (
 	"pulse-relay/internal/db"
 	"pulse-relay/internal/geoip"
 	"pulse-relay/internal/proto"
+	"pulse-relay/internal/version"
 )
 
 var agentUpgrader = websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
@@ -65,6 +66,7 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.hub.Detach(node.ID, conn)
+	s.maybeSendAgentUpdate(node.ID, conn, *report)
 	pushCtx, cancelPush := context.WithCancel(r.Context())
 	pushDone := make(chan struct{})
 	go func() {
@@ -171,4 +173,31 @@ func (s *server) readAgentMessage(conn *websocket.Conn, id string) bool {
 
 func closeAgent(conn *websocket.Conn, code int, message string) {
 	conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, message), time.Now().Add(time.Second))
+}
+
+func (s *server) maybeSendAgentUpdate(id string, conn *websocket.Conn, report proto.Register) {
+	if report.OS != "linux" || report.AgentSHA256 == "" {
+		return
+	}
+	targetSHA256, ok := agentBinarySHA256(report.Arch)
+	if !ok || targetSHA256 == report.AgentSHA256 {
+		return
+	}
+	msg := proto.Message[proto.UpdateAgent]{
+		Type: proto.TypeUpdateAgent,
+		Data: proto.UpdateAgent{
+			Path:    "/dl/agent/" + report.Arch,
+			SHA256:  targetSHA256,
+			Version: version.Current(),
+		},
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return
+	}
+	if err := conn.WriteJSON(msg); err != nil {
+		slog.Warn("send agent update command", "node_id", id, "arch", report.Arch, "error", err)
+		return
+	}
+	slog.Info("dispatched agent self-update", "node_id", id, "arch", report.Arch,
+		"from_version", report.AgentVersion, "to_version", msg.Data.Version)
 }

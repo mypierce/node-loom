@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -413,4 +415,27 @@ func TestInstallerServiceManagers(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAgentBinarySHA256(t *testing.T) {
+	dir := t.TempDir()
+	distDir := filepath.Join(dir, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("linux-amd64-agent-binary")
+	wantSum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(wantSum[:])
+	if err := os.WriteFile(filepath.Join(distDir, "nodeloom-agent-linux-amd64"), payload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	got, ok := agentBinarySHA256("amd64")
+	if !ok || got != wantHex {
+		t.Fatalf("agentBinarySHA256(amd64) = (%q, %v), want (%q, true)", got, ok, wantHex)
+	}
+	if _, ok := agentBinarySHA256("arm64"); ok {
+		t.Fatal("expected arm64 binary to be missing")
+	}
 }

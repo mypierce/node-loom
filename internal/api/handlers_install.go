@@ -2,12 +2,17 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"pulse-relay/internal/db"
 	"pulse-relay/scripts"
@@ -87,16 +92,25 @@ func (s *server) installAgent(w http.ResponseWriter, r *http.Request) {
 	w.Write(body.Bytes())
 }
 
-func (s *server) downloadAgent(w http.ResponseWriter, r *http.Request) {
-	arch := r.PathValue("arch")
+type agentBinaryDigest struct {
+	filename string
+	size     int64
+	modNano  int64
+	sha256   string
+}
+
+var agentDigestCache struct {
+	mu    sync.RWMutex
+	items map[string]agentBinaryDigest
+}
+
+func openAgentBinary(arch string) (*os.File, string, fs.FileInfo, error) {
 	if arch != "amd64" && arch != "arm64" {
-		http.NotFound(w, r)
-		return
+		return nil, "", nil, fs.ErrNotExist
 	}
 	dist, err := os.OpenRoot("dist")
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		return nil, "", nil, err
 	}
 	defer dist.Close()
 	filename := "nodeloom-agent-linux-" + arch
@@ -106,11 +120,54 @@ func (s *server) downloadAgent(w http.ResponseWriter, r *http.Request) {
 		if legacyInfo, legacyErr := dist.Stat(legacy); legacyErr == nil && legacyInfo.Mode().IsRegular() {
 			filename, info = legacy, legacyInfo
 		} else {
-			http.NotFound(w, r)
-			return
+			return nil, "", nil, fs.ErrNotExist
 		}
 	}
 	file, err := dist.Open(filename)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return file, filename, info, nil
+}
+
+func agentBinarySHA256(arch string) (string, bool) {
+	file, filename, info, err := openAgentBinary(arch)
+	if err != nil {
+		return "", false
+	}
+	defer file.Close()
+
+	modNano := info.ModTime().UnixNano()
+	agentDigestCache.mu.RLock()
+	if cached, ok := agentDigestCache.items[arch]; ok &&
+		cached.filename == filename && cached.size == info.Size() && cached.modNano == modNano {
+		agentDigestCache.mu.RUnlock()
+		return cached.sha256, true
+	}
+	agentDigestCache.mu.RUnlock()
+
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return "", false
+	}
+	digest := hex.EncodeToString(hasher.Sum(nil))
+
+	agentDigestCache.mu.Lock()
+	if agentDigestCache.items == nil {
+		agentDigestCache.items = make(map[string]agentBinaryDigest)
+	}
+	agentDigestCache.items[arch] = agentBinaryDigest{
+		filename: filename,
+		size:     info.Size(),
+		modNano:  modNano,
+		sha256:   digest,
+	}
+	agentDigestCache.mu.Unlock()
+	return digest, true
+}
+
+func (s *server) downloadAgent(w http.ResponseWriter, r *http.Request) {
+	file, filename, info, err := openAgentBinary(r.PathValue("arch"))
 	if err != nil {
 		http.NotFound(w, r)
 		return

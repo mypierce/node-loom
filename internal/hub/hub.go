@@ -14,14 +14,16 @@ import (
 )
 
 type Snapshot struct {
-	Online      bool            `json:"online"`
-	LastSeen    *time.Time      `json:"last_seen"`
-	Agent       *proto.Register `json:"agent,omitempty"`
-	Metrics     *proto.Metrics  `json:"metrics,omitempty"`
-	Traffic     *db.Traffic     `json:"traffic,omitempty"`
-	SyncStatus  string          `json:"sync_status"`
-	SyncVersion string          `json:"sync_version"`
-	SyncError   string          `json:"sync_error"`
+	Online       bool            `json:"online"`
+	LastSeen     *time.Time      `json:"last_seen"`
+	Agent        *proto.Register `json:"agent,omitempty"`
+	AgentVersion string          `json:"agent_version,omitempty"`
+	AgentSHA256  string          `json:"agent_sha256,omitempty"`
+	Metrics      *proto.Metrics  `json:"metrics,omitempty"`
+	Traffic      *db.Traffic     `json:"traffic,omitempty"`
+	SyncStatus   string          `json:"sync_status"`
+	SyncVersion  string          `json:"sync_version"`
+	SyncError    string          `json:"sync_error"`
 }
 
 type nodeState struct {
@@ -157,6 +159,8 @@ func (h *Hub) Snapshots() map[string]Snapshot {
 		if state.agent != nil {
 			registration := *state.agent
 			snapshot.Agent = &registration
+			snapshot.AgentVersion = registration.AgentVersion
+			snapshot.AgentSHA256 = registration.AgentSHA256
 		}
 		if state.metrics != nil {
 			metrics := *state.metrics

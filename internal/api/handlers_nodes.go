@@ -16,6 +16,7 @@ type nodeWithToken struct {
 type nodeMetrics struct {
 	db.Node
 	hub.Snapshot
+	AgentUpdateAvailable bool `json:"agent_update_available,omitempty"`
 }
 
 func (s *server) listNodes(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +116,13 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			snapshot.SyncStatus = hub.SyncPending
 		}
-		result = append(result, nodeMetrics{Node: node, Snapshot: snapshot})
+		updateAvailable := false
+		if snapshot.Online && snapshot.Agent != nil && snapshot.Agent.OS == "linux" && snapshot.AgentSHA256 != "" {
+			if targetSHA256, hasBin := agentBinarySHA256(snapshot.Agent.Arch); hasBin && targetSHA256 != snapshot.AgentSHA256 {
+				updateAvailable = true
+			}
+		}
+		result = append(result, nodeMetrics{Node: node, Snapshot: snapshot, AgentUpdateAvailable: updateAvailable})
 	}
 	writeJSON(w, http.StatusOK, result)
 }
