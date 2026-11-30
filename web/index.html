@@ -79,6 +79,7 @@
     <nav x-cloak x-show="auth" class="mb-6 flex flex-wrap gap-2" aria-label="面板视图">
       <button type="button" class="button" :aria-pressed="view === 'nodes'" @click="switchView('nodes')">探针总览</button>
       <button type="button" class="button" :aria-pressed="view === 'routes'" @click="switchView('routes')">链路编排</button>
+      <button type="button" class="button" :aria-pressed="view === 'external'" @click="switchView('external')">外部资源</button>
       <button type="button" class="button" :aria-pressed="view === 'subscriptions'" @click="switchView('subscriptions')">订阅中心</button>
     </nav>
     <div class="flex flex-wrap items-end justify-between gap-4">
@@ -90,7 +91,11 @@
         <button class="button" type="button" :disabled="busy" @click="edit()">新增主机</button>
         <button class="button primary" type="button" :disabled="busy" @click="openEnroll()">一键接入新主机</button>
       </div>
-      <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || !nodes.length" @click="editRoute()">新增链路</button>
+      <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || (!nodes.length && !externalNodes.length)" @click="editRoute()">新增链路</button>
+      <div x-cloak x-show="auth && view === 'external'" class="flex flex-wrap gap-2">
+        <button class="button" type="button" :disabled="busy" @click="addExternalSource">添加订阅源</button>
+        <button class="button primary" type="button" :disabled="busy" @click="openExternalImport">批量导入单节点</button>
+      </div>
     </div>
 
     <p class="muted mt-8" x-show="!ready" role="status">正在连接面板…</p>
@@ -200,18 +205,19 @@
             <div class="route-path">
               <div class="min-w-0">
                 <p class="muted text-xs">入口</p>
-                <p class="wrap font-semibold" x-text="endpointLabel(route.entry_node_id, route.entry_port)"></p>
-                <p class="mono muted wrap text-xs" x-text="endpointAddress(route.entry_node_id, route.entry_port)"></p>
+                <p class="wrap font-semibold" x-text="routeEndpointLabel(route, 'entry')"></p>
+                <p class="mono muted wrap text-xs" x-text="routeEndpointAddress(route, 'entry')"></p>
               </div>
               <span class="muted" aria-hidden="true">→</span>
               <div class="min-w-0">
                 <p class="muted text-xs" x-text="route.mode === 'direct' ? '出口' : '落地'"></p>
-                <p class="wrap font-semibold" x-text="route.mode === 'direct' ? '直接出网' : endpointLabel(route.landing_node_id, route.landing_port)"></p>
-                <p class="mono muted wrap text-xs" x-show="route.mode !== 'direct'" x-text="endpointAddress(route.landing_node_id, route.landing_port)"></p>
+                <p class="wrap font-semibold" x-text="route.mode === 'direct' ? '直接出网' : routeEndpointLabel(route, 'landing')"></p>
+                <p class="mono muted wrap text-xs" x-show="route.mode !== 'direct'" x-text="routeEndpointAddress(route, 'landing')"></p>
               </div>
             </div>
             <dl x-show="route.mode !== 'direct'">
-              <dt class="muted text-xs" x-text="'线路到落地 · ' + (route.landing_protocol === 'hy2' ? 'QUIC' : 'TCP')"></dt>
+              <dt class="muted text-xs" x-text="route.mode === 'client_chain' && route.entry_type === 'external' ? '链路状态' :
+                    '线路到落地 · ' + (route.landing_protocol === 'hy2' ? 'QUIC' : 'TCP')"></dt>
               <dd class="reading" x-text="routeLatency(route)"
                   :class="routeLatency(route).endsWith(' ms') ? 'online' : 'muted'"></dd>
             </dl>
@@ -223,6 +229,82 @@
           </li>
         </template>
       </ul>
+    </section>
+
+    <section x-cloak x-show="auth && view === 'external'" class="mt-7 space-y-7" aria-label="外部资源">
+      <p x-show="!externalLoaded && !pageError" class="muted" role="status">正在加载外部资源…</p>
+      <p x-show="externalStatus" x-text="externalStatus" class="online text-sm" role="status"></p>
+      <section x-show="externalLoaded" aria-labelledby="external-sources-title" class="space-y-3">
+        <h2 id="external-sources-title" class="text-lg font-semibold">订阅源</h2>
+        <p x-show="!externalSources.length" class="empty muted px-4 py-6">暂无订阅源。</p>
+        <div class="grid gap-3 lg:grid-cols-2">
+          <template x-for="source in externalSources" :key="source.id">
+            <article class="card space-y-3 p-4">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <h3 class="wrap font-semibold" x-text="source.name"></h3>
+                  <p class="mono muted wrap text-xs" x-text="sourceHost(source.url)"></p>
+                </div>
+                <span class="badge muted text-xs" x-text="source.auto_sync_hours ? '每 ' + source.auto_sync_hours + ' 小时' : '手动同步'"></span>
+              </div>
+              <p class="muted text-sm" x-text="source.last_synced_at ? '上次同步 ' + resourceTime(source.last_synced_at) : '尚未同步'"></p>
+              <p x-show="source.last_error" class="danger wrap text-sm" x-text="source.last_error"></p>
+              <div class="rule flex flex-wrap gap-2 pt-3">
+                <button class="button" type="button" :disabled="busy" @click="syncSource(source)"
+                        x-text="externalPending === source.id ? '同步中…' : '同步'"></button>
+                <button class="button danger" type="button" :disabled="busy" @click="confirmExternalDelete('source', source)">删除</button>
+              </div>
+            </article>
+          </template>
+        </div>
+      </section>
+      <section x-show="externalLoaded" aria-labelledby="external-nodes-title" class="space-y-3">
+        <h2 id="external-nodes-title" class="text-lg font-semibold">外部节点 <span class="muted text-sm" x-text="externalNodes.length"></span></h2>
+        <p x-show="!externalNodes.length" class="empty muted px-4 py-6">暂无外部节点。可粘贴分享链接，或同步已添加的订阅源。</p>
+        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <template x-for="node in externalNodes" :key="node.id">
+            <article class="card flex flex-col gap-3 p-4">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <h3 class="wrap font-semibold" x-text="node.name"></h3>
+                  <p class="mono muted wrap text-xs" x-text="formatEndpoint(node.server, node.port)"></p>
+                </div>
+                <span class="badge muted shrink-0 text-xs" x-text="protocolLabel(node.protocol)"></span>
+              </div>
+              <dl class="grid gap-2 text-sm sm:grid-cols-2">
+                <div>
+                  <dt class="muted text-xs">来源</dt>
+                  <dd class="wrap" x-text="sourceName(node.source_id)"></dd>
+                </div>
+                <div>
+                  <dt class="muted text-xs">面板测活</dt>
+                  <dd class="reading" :class="node.last_checked_at && (node.last_error ? 'danger' : 'online')"
+                      x-text="externalProbeLabel(node)"></dd>
+                  <dd x-show="node.last_checked_at" class="muted text-xs" x-text="resourceTime(node.last_checked_at)"></dd>
+                </div>
+              </dl>
+              <p x-show="node.last_error" class="danger wrap text-xs" x-text="node.last_error"></p>
+              <label class="text-sm">角色
+                <select class="field" :aria-label="node.name + ' 角色'" :disabled="busy" @change="const role = $event.target.value; $event.target.value = node.role; updateExternalNode(node, { role })">
+                  <template x-for="role in ['line', 'landing', 'both']" :key="role">
+                    <option :value="role" :selected="node.role === role" x-text="roleLabel(role)"></option>
+                  </template>
+                </select>
+              </label>
+              <div class="rule mt-auto flex flex-wrap items-center gap-2 pt-3">
+                <label class="mr-auto flex min-h-11 items-center gap-2 text-sm">
+                  <input type="checkbox" role="switch" :checked="node.enabled" :disabled="busy"
+                         :aria-label="node.name + ' 启用状态'" @change="const enabled = $event.target.checked; $event.target.checked = node.enabled; updateExternalNode(node, { enabled })">
+                  <span x-text="node.enabled ? '已启用' : '已停用'"></span>
+                </label>
+                <button class="button" type="button" :disabled="busy" @click="probeExternalNode(node)"
+                        x-text="externalPending === node.id ? '测活中…' : '测活'"></button>
+                <button class="button danger" type="button" :disabled="busy" @click="confirmExternalDelete('node', node)">删除</button>
+              </div>
+            </article>
+          </template>
+        </div>
+      </section>
     </section>
 
     <section x-cloak x-show="auth && view === 'subscriptions'" class="mt-7 space-y-6" aria-label="订阅中心">
@@ -282,7 +364,7 @@
                     <span x-text="protocolLabel(route.protocol)"></span>
                     <span class="mono muted wrap block text-xs" x-text="route.address"></span>
                   </td>
-                  <td class="muted" x-text="route.mode === 'client_chain' ? '仅 Clash' : 'Clash / URI'"></td>
+                  <td class="muted" x-text="route.uri ? 'Clash / URI' : '仅 Clash'"></td>
                 </tr>
               </template>
             </tbody>
@@ -292,8 +374,8 @@
     </section>
   </main>
 
-  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit'].includes(mode) && 'services-dialog'"
-          @cancel.prevent="close" @close="mode = ''; password = ''; setup = null; clearServices(); clearRouteDraft()">
+  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit', 'external-import'].includes(mode) && 'services-dialog'"
+          @cancel.prevent="close" @close="mode = ''; password = ''; setup = null; clearServices(); clearRouteDraft(); clearExternalDraft()">
     <div class="flex items-center justify-between gap-3">
       <h2 id="dialog-title" class="text-xl font-semibold" x-text="dialogTitle"></h2>
       <button class="button" type="button" :disabled="busy" @click="close">关闭</button>
@@ -483,8 +565,9 @@
         </div>
         <fieldset class="rule grid gap-3 pt-3 sm:grid-cols-2">
           <legend class="pr-2 font-semibold">入口</legend>
-          <label>主机
-            <select class="field" x-model="routeDraft.entry_node_id" @change="changeRouteNode('entry', $event.target.value)" required>
+          <label x-show="routeDraft.mode === 'relay_realm'">托管主机
+            <select class="field" x-model="routeDraft.entry_node_id"
+                    :required="routeDraft.mode === 'relay_realm'" :disabled="routeDraft.mode !== 'relay_realm'">
               <option value="">选择入口主机</option>
               <template x-for="node in nodes" :key="node.id"><option :value="node.id" x-text="node.name"></option></template>
             </select>
@@ -493,30 +576,42 @@
             <input class="field mono" type="number" min="1" max="65535" step="1" x-model.number="routeDraft.entry_listen_port"
                    :required="routeDraft.mode === 'relay_realm'" :disabled="routeDraft.mode !== 'relay_realm'">
           </label>
-          <label x-show="routeDraft.mode !== 'relay_realm'">入站
-            <select class="field" x-model="routeDraft.entry_inbound_id" :disabled="routeDraft.mode === 'relay_realm'" :required="routeDraft.mode !== 'relay_realm'">
-              <option value="">选择入口入站</option>
-              <template x-for="inbound in routeInbounds.entry" :key="inbound.id">
-                <option :value="inbound.id" x-text="inboundLabel(inbound)"></option>
-              </template>
+          <label x-show="routeDraft.mode !== 'relay_realm'" class="sm:col-span-2">入口端点
+            <select class="field" @change="selectRouteEndpoint('entry', $event.target.value)"
+                    :required="routeDraft.mode !== 'relay_realm'" :disabled="routeDraft.mode === 'relay_realm'">
+              <option value="" :selected="!routeSelection('entry')">选择入口端点</option>
+              <optgroup label="托管主机入站">
+                <template x-for="inbound in routeInbounds" :key="inbound.id">
+                  <option :value="'managed:' + inbound.id" :selected="routeSelection('entry') === 'managed:' + inbound.id"
+                          x-text="routeInboundLabel(inbound)"></option>
+                </template>
+              </optgroup>
+              <optgroup x-show="allowsExternalEntry(routeDraft.mode)" label="外部节点" :disabled="!allowsExternalEntry(routeDraft.mode)">
+                <template x-for="node in externalNodes" :key="node.id">
+                  <option :value="'external:' + node.id" :selected="routeSelection('entry') === 'external:' + node.id"
+                          x-text="externalOptionLabel(node)"></option>
+                </template>
+              </optgroup>
             </select>
           </label>
         </fieldset>
-        <fieldset x-show="routeDraft.mode !== 'direct'" :disabled="routeDraft.mode === 'direct'" class="rule grid gap-3 pt-3 sm:grid-cols-2">
+        <fieldset x-show="routeDraft.mode !== 'direct'" :disabled="routeDraft.mode === 'direct'" class="rule pt-3">
           <legend class="pr-2 font-semibold">落地</legend>
-          <label>主机
-            <select class="field" x-model="routeDraft.landing_node_id" @change="changeRouteNode('landing', $event.target.value)"
-                    :required="routeDraft.mode !== 'direct'">
-              <option value="">选择落地主机</option>
-              <template x-for="node in nodes" :key="node.id"><option :value="node.id" x-text="node.name"></option></template>
-            </select>
-          </label>
-          <label>入站
-            <select class="field" x-model="routeDraft.landing_inbound_id" :required="routeDraft.mode !== 'direct'">
-              <option value="">选择落地入站</option>
-              <template x-for="inbound in routeInbounds.landing" :key="inbound.id">
-                <option :value="inbound.id" x-text="inboundLabel(inbound)"></option>
-              </template>
+          <label>落地端点
+            <select class="field" @change="selectRouteEndpoint('landing', $event.target.value)" required>
+              <option value="" :selected="!routeSelection('landing')">选择落地端点</option>
+              <optgroup label="托管主机入站">
+                <template x-for="inbound in routeInbounds" :key="inbound.id">
+                  <option :value="'managed:' + inbound.id" :selected="routeSelection('landing') === 'managed:' + inbound.id"
+                          x-text="routeInboundLabel(inbound)"></option>
+                </template>
+              </optgroup>
+              <optgroup label="外部节点">
+                <template x-for="node in externalNodes" :key="node.id">
+                  <option :value="'external:' + node.id" :selected="routeSelection('landing') === 'external:' + node.id"
+                          x-text="externalOptionLabel(node)"></option>
+                </template>
+              </optgroup>
             </select>
           </label>
         </fieldset>
@@ -529,6 +624,50 @@
       <p class="wrap">确认删除链路 <strong x-text="routeToDelete?.name"></strong>？</p>
       <button class="button danger mt-4" type="button" :disabled="busy" @click="removeRoute">确认删除</button>
     </div>
+    <form x-show="mode === 'external-import'" @submit.prevent="importExternalNodes" class="mt-5 space-y-4">
+      <fieldset :disabled="busy" class="space-y-3">
+        <label>分享链接
+          <textarea x-ref="externalLinks" x-model="externalLinks" class="field mono" rows="7" required
+                    placeholder="每行一个链接，例如 vless://…、hy2://…、ss://…"></textarea>
+        </label>
+        <label>角色
+          <select class="field" x-model="externalRole">
+            <template x-for="role in ['landing', 'line', 'both']" :key="role"><option :value="role" x-text="roleLabel(role)"></option></template>
+          </select>
+        </label>
+      </fieldset>
+      <button class="button primary" type="submit" :disabled="busy">导入节点</button>
+    </form>
+
+    <form x-show="mode === 'external-source'" @submit.prevent="saveExternalSource" class="mt-5 space-y-4">
+      <fieldset :disabled="busy" class="space-y-3">
+        <label>名称
+          <input x-ref="externalSourceName" x-model.trim="sourceDraft.name" class="field" maxlength="120" required>
+        </label>
+        <label>订阅链接
+          <input x-model.trim="sourceDraft.url" class="field mono" type="url" placeholder="https://…" autocomplete="off" required>
+        </label>
+        <label>订阅格式
+          <select class="field" x-model="sourceDraft.format">
+            <option value="auto">自动识别</option>
+            <option value="clash">Clash / Mihomo YAML</option>
+            <option value="v2ray">URI 列表 / Base64</option>
+          </select>
+        </label>
+        <label>自动同步间隔（小时）
+          <input x-model.number="sourceDraft.auto_sync_hours" type="number" class="field" min="0" max="8760" step="1" required>
+          <span class="muted text-xs">填 0 时仅手动同步。</span>
+        </label>
+      </fieldset>
+      <button class="button primary" type="submit" :disabled="busy">添加订阅源</button>
+    </form>
+
+    <div x-show="mode === 'external-remove'" class="mt-5 space-y-3">
+      <p class="wrap">确认删除 <strong x-text="externalToDelete?.name"></strong>？</p>
+      <p class="muted text-sm" x-text="externalDeleteKind === 'source' ? '此订阅源的节点和关联链路会一并删除。' : '该节点的关联链路会一并删除。'"></p>
+      <button class="button danger" type="button" :disabled="busy" @click="removeExternalResource">确认删除</button>
+    </div>
+
   </dialog>
   <noscript><p class="shell">请启用 JavaScript 以使用探针面板。</p></noscript>
 
@@ -536,7 +675,10 @@
     const emptyInbound = () => ({ name: '', protocol: 'vless-reality', listen_port: 443, enabled: true, config_json: {} });
 
     const emptyRoute = () => ({ name: '', mode: 'direct', entry_node_id: '', entry_listen_port: '',
-      entry_inbound_id: '', landing_node_id: '', landing_inbound_id: '', enabled: true, sort_order: 0 });
+      entry_inbound_id: '', landing_node_id: '', landing_inbound_id: '', entry_type: 'managed',
+      entry_external_id: '', landing_type: 'managed', landing_external_id: '', enabled: true, sort_order: 0 });
+
+    const emptyExternalSource = () => ({ name: '', url: '', format: 'auto', auto_sync_hours: 0 });
 
     document.addEventListener('alpine:init', () => {
       Alpine.data('dashboard', () => ({
@@ -546,9 +688,11 @@
         serviceNode: null, inbounds: [], servicesLoaded: false, serviceView: 'list',
         draft: emptyInbound(), serviceToDelete: null,
         view: 'nodes', routes: [], routesLoaded: false, routeDraft: emptyRoute(), routeToDelete: null,
-        routeInbounds: { entry: [], landing: [] },
+        routeInbounds: [], externalSources: [], externalNodes: [], externalLoaded: false,
+        externalLinks: '', externalRole: 'landing', sourceDraft: emptyExternalSource(),
+        externalStatus: '', externalPending: '', externalDeleteKind: '', externalToDelete: null,
         routeModes: { direct: '直连', relay_realm: 'Realm 透明中转', relay_singbox: 'sing-box 链式中转', client_chain: '客户端链式' },
-        viewTitles: { nodes: '探针总览', routes: '链路编排', subscriptions: '订阅中心' },
+        viewTitles: { nodes: '探针总览', routes: '链路编排', external: '外部资源', subscriptions: '订阅中心' },
         settings: null, panelURLDraft: '', settingsStatus: '', subscriptionStatus: '', publishedRoutes: null,
         enrollRole: 'both',
 
@@ -561,7 +705,8 @@
         get dialogTitle() {
           return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', install: '安装命令',
             remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路',
-            'route-remove': '删除链路', 'rotate-sub-token': '重置订阅密钥',
+            'route-remove': '删除链路', 'external-import': '批量导入单节点', 'external-source': '添加订阅源',
+            'external-remove': this.externalDeleteKind === 'source' ? '删除订阅源' : '删除外部节点', 'rotate-sub-token': '重置订阅密钥',
             enroll: '一键接入新主机', 'rotate-enroll-token': '重置接入密钥' }[this.mode] || '';
         },
         get panelOrigin() { return this.settings?.panel_external_url || location.origin; },
@@ -577,8 +722,8 @@
           if (this.mode === 'install') return this.installCommand({ token: this.setup.token });
           return './agent --server ' + location.origin + ' --token ' + this.setup.token;
         },
-        async request(path, method = 'GET', data) {
-          const options = { method, cache: 'no-store', signal: AbortSignal.timeout(10000) };
+        async request(path, method = 'GET', data, timeout = 10000) {
+          const options = { method, cache: 'no-store', signal: AbortSignal.timeout(timeout) };
           if (data !== undefined) {
             options.headers = { 'Content-Type': 'application/json' };
             options.body = JSON.stringify(data);
@@ -596,11 +741,15 @@
           this.refreshing = true;
           try {
             const inSubscriptions = this.view === 'subscriptions';
-            const [nodes, routes, settings, publishedRoutes] = await Promise.all([
+            const inExternal = this.view === 'external';
+            const inRoutes = this.view === 'routes';
+            const [nodes, routes, settings, publishedRoutes, externalSources, externalNodes] = await Promise.all([
               this.request('/api/nodes/metrics'),
-              this.view === 'routes' ? this.request('/api/routes') : null,
+              inRoutes ? this.request('/api/routes') : null,
               inSubscriptions && !this.settings ? this.request('/api/settings') : null,
               inSubscriptions ? this.request('/api/subscription/preview') : null,
+              inExternal ? this.request('/api/external-sources') : null,
+              inExternal || inRoutes ? this.request('/api/external-nodes') : null,
             ]);
             if (generation !== this.generation) return;
             this.nodes = nodes;
@@ -613,6 +762,11 @@
               this.panelURLDraft = settings.panel_external_url;
             }
             if (publishedRoutes) this.publishedRoutes = publishedRoutes;
+            if (externalNodes) this.externalNodes = externalNodes;
+            if (externalSources) {
+              this.externalSources = externalSources;
+              this.externalLoaded = true;
+            }
             this.auth = true;
             this.pageError = '';
             this.updatedAt = new Date().toLocaleTimeString();
@@ -636,6 +790,11 @@
           this.routes = [];
           this.routesLoaded = false;
           this.clearSubscriptions();
+          this.externalSources = [];
+          this.externalNodes = [];
+          this.externalLoaded = false;
+          this.externalStatus = '';
+          this.clearExternalDraft();
           this.view = 'nodes';
           this.clearRouteDraft();
           this.updatedAt = '';
@@ -653,6 +812,8 @@
             if (this.mode === 'edit') this.$refs.name.focus();
             if (this.mode === 'enroll') this.$refs.enrollRole.focus();
             if (this.mode === 'route-edit') this.$refs.routeName.focus();
+            if (this.mode === 'external-import') this.$refs.externalLinks.focus();
+            if (this.mode === 'external-source') this.$refs.externalSourceName.focus();
           });
         },
         close() {
@@ -877,9 +1038,98 @@
             this.$refs.dialog.close();
           }, '无法重置订阅密钥。');
         },
+        clearExternalDraft() {
+          this.externalLinks = '';
+          this.externalRole = 'landing';
+          this.sourceDraft = emptyExternalSource();
+          this.externalToDelete = null;
+          this.externalDeleteKind = '';
+        },
+        openExternalImport() {
+          this.clearExternalDraft();
+          this.show('external-import');
+        },
+        addExternalSource() {
+          this.clearExternalDraft();
+          this.show('external-source');
+        },
+        importExternalNodes() {
+          return this.action(async () => {
+            const nodes = await this.request('/api/external-nodes/import', 'POST',
+              { links: this.externalLinks, role: this.externalRole });
+            this.$refs.dialog.close();
+            this.externalStatus = '已导入 ' + nodes.length + ' 个节点。';
+            await this.refresh(true);
+          }, '无法导入外部节点。');
+        },
+        saveExternalSource() {
+          return this.action(async () => {
+            await this.request('/api/external-sources', 'POST', this.sourceDraft);
+            this.$refs.dialog.close();
+            this.externalStatus = '已添加订阅源。';
+            await this.refresh(true);
+          }, '无法添加订阅源。');
+        },
+        syncSource(source) {
+          return this.action(async () => {
+            this.externalPending = source.id;
+            this.externalStatus = '';
+            try {
+              await this.request('/api/external-sources/' + source.id + '/sync', 'POST', undefined, 22000);
+              this.externalStatus = '已同步 ' + source.name + '。';
+            } finally {
+              this.externalPending = '';
+              await this.refresh(true);
+            }
+          }, '订阅同步失败。');
+        },
+        updateExternalNode(node, fields) {
+          return this.action(async () => {
+            try {
+              await this.request('/api/external-nodes/' + node.id, 'PUT', fields);
+            } finally {
+              await this.refresh(true);
+            }
+          }, '无法更新外部节点。');
+        },
+        probeExternalNode(node) {
+          return this.action(async () => {
+            this.externalPending = node.id;
+            this.externalStatus = '';
+            try {
+              await this.request('/api/external-nodes/' + node.id + '/probe', 'POST');
+              await this.refresh(true);
+            } finally {
+              this.externalPending = '';
+            }
+          }, '无法测活外部节点。');
+        },
+        confirmExternalDelete(kind, resource) {
+          this.externalDeleteKind = kind;
+          this.externalToDelete = resource;
+          this.show('external-remove');
+        },
+        removeExternalResource() {
+          return this.action(async () => {
+            const collection = this.externalDeleteKind === 'source' ? 'external-sources' : 'external-nodes';
+            await this.request('/api/' + collection + '/' + this.externalToDelete.id, 'DELETE');
+            this.$refs.dialog.close();
+            this.externalStatus = '已删除。';
+            await this.refresh(true);
+          }, '无法删除外部资源。');
+        },
+        sourceHost(value) { return new URL(value).host; },
+        sourceName(id) {
+          return id ? this.externalSources.find(source => source.id === id)?.name || '订阅源' : '手动导入';
+        },
+        resourceTime(timestamp) { return new Date(timestamp * 1000).toLocaleString(); },
+        externalProbeLabel(node) {
+          if (!node.last_checked_at) return '未测活';
+          return node.latency_ms < 0 ? '探测失败' : node.latency_ms.toFixed(1) + ' ms';
+        },
         clearRouteDraft() {
           this.routeDraft = emptyRoute();
-          this.routeInbounds = { entry: [], landing: [] };
+          this.routeInbounds = [];
           this.routeToDelete = null;
         },
         editRoute(route = null) {
@@ -887,43 +1137,49 @@
           if (route) this.routeDraft = { ...route };
           this.show('route-edit');
           return this.action(async () => {
-            await Promise.all([this.loadRouteInbounds('entry'), this.loadRouteInbounds('landing')]);
+            this.routeInbounds = (await Promise.all(this.nodes.map(async node => {
+              const inbounds = await this.request('/api/nodes/' + node.id + '/inbounds');
+              return inbounds.map(({ id, name, protocol, listen_port, enabled, node_id }) =>
+                ({ id, name, protocol, listen_port, enabled, node_id, nodeName: node.name }));
+            }))).flat();
           }, '无法加载入站选项。');
         },
+        allowsExternalEntry(mode) { return mode === 'direct' || mode === 'client_chain'; },
         changeRouteMode(mode) {
           this.routeDraft.mode = mode;
+          if (!this.allowsExternalEntry(mode) && this.routeDraft.entry_type === 'external') this.selectRouteEndpoint('entry', '');
           if (mode === 'relay_realm') this.routeDraft.entry_inbound_id = '';
-          if (mode === 'direct') {
-            this.routeDraft.landing_node_id = '';
-            this.routeDraft.landing_inbound_id = '';
-            this.routeInbounds.landing = [];
-          }
-          return this.action(() => this.loadRouteInbounds('entry'), '无法加载入口入站。');
+          if (mode === 'direct') this.selectRouteEndpoint('landing', '');
         },
-        changeRouteNode(side, id) {
-          this.routeDraft[side + '_node_id'] = id;
-          this.routeDraft[side + '_inbound_id'] = '';
-          return this.action(() => this.loadRouteInbounds(side), '无法加载入站选项。');
+        routeSelection(side) {
+          const route = this.routeDraft;
+          if (route[side + '_type'] === 'external') return 'external:' + route[side + '_external_id'];
+          return route[side + '_inbound_id'] ? 'managed:' + route[side + '_inbound_id'] : '';
         },
-        async loadRouteInbounds(side) {
-          this.routeInbounds[side] = [];
-          const id = this.routeDraft[side + '_node_id'];
-          if (!id || (side === 'entry' && this.routeDraft.mode === 'relay_realm')) return;
-          const inbounds = await this.request('/api/nodes/' + id + '/inbounds');
-          if (this.mode === 'route-edit') {
-            this.routeInbounds[side] = inbounds.map(({ id, name, protocol, listen_port, enabled }) =>
-              ({ id, name, protocol, listen_port, enabled }));
-          }
+        selectRouteEndpoint(side, selection) {
+          const [type, id] = selection.split(':');
+          const inbound = type === 'managed' ? this.routeInbounds.find(inbound => inbound.id === id) : null;
+          this.routeDraft[side + '_type'] = type || 'managed';
+          this.routeDraft[side + '_external_id'] = type === 'external' ? id : '';
+          this.routeDraft[side + '_node_id'] = inbound?.node_id || '';
+          this.routeDraft[side + '_inbound_id'] = inbound?.id || '';
         },
-        inboundLabel(inbound) {
-          return inbound.name + ' · ' + this.protocolLabel(inbound.protocol) + ' · ' +
+        routeInboundLabel(inbound) {
+          return inbound.nodeName + ' / ' + inbound.name + ' · ' + this.protocolLabel(inbound.protocol) + ' · ' +
             inbound.listen_port + (inbound.enabled ? '' : '（已停用）');
+        },
+        externalOptionLabel(node) {
+          return node.name + ' · ' + this.protocolLabel(node.protocol) + ' · ' + this.formatEndpoint(node.server, node.port) +
+            (node.enabled ? '' : '（已停用）');
         },
         routePayload(route) {
           const { name, mode, entry_node_id, entry_inbound_id, landing_node_id, landing_inbound_id, enabled, sort_order } = route;
           return { name, mode, entry_node_id, enabled, sort_order,
+            entry_type: route.entry_type, entry_external_id: route.entry_external_id,
             entry_listen_port: mode === 'relay_realm' ? route.entry_listen_port : 0,
             entry_inbound_id: mode === 'relay_realm' ? '' : entry_inbound_id,
+            landing_type: mode === 'direct' ? 'managed' : route.landing_type,
+            landing_external_id: mode === 'direct' ? '' : route.landing_external_id,
             landing_node_id: mode === 'direct' ? '' : landing_node_id,
             landing_inbound_id: mode === 'direct' ? '' : landing_inbound_id };
         },
@@ -948,20 +1204,33 @@
             await this.refresh(true);
           }, '无法删除链路。');
         },
-        endpointLabel(id, port) {
-          const node = this.nodes.find(node => node.id === id);
-          return (node?.name || '未知主机') + (port ? ':' + port : '');
+        routeEndpointLabel(route, side) {
+          const port = route[side + '_port'];
+          const external = route[side + '_type'] === 'external';
+          const node = external
+            ? this.externalNodes.find(node => node.id === route[side + '_external_id'])
+            : this.nodes.find(node => node.id === route[side + '_node_id']);
+          return (node?.name || (external ? '外部节点' : '未知主机')) + (port ? ':' + port : '') + (external ? ' · 外部' : '');
         },
-        endpointAddress(id, port) {
-          const node = this.nodes.find(node => node.id === id);
-          const host = (node?.override_host || node?.public_ipv4 || node?.public_ipv6 || '').replace(/^\[(.*)\]$/, '$1');
+        routeEndpointAddress(route, side) {
+          const port = route[side + '_port'];
+          if (route[side + '_type'] === 'external') {
+            const node = this.externalNodes.find(node => node.id === route[side + '_external_id']);
+            return this.formatEndpoint(node?.server, port);
+          }
+          const node = this.nodes.find(node => node.id === route[side + '_node_id']);
+          return this.formatEndpoint(node?.override_host || node?.public_ipv4 || node?.public_ipv6, port);
+        },
+        formatEndpoint(host, port) {
           if (!host || !port) return '';
+          host = host.replace(/^\[(.*)\]$/, '$1');
           return (host.includes(':') ? '[' + host + ']' : host) + ':' + port;
         },
         routeLatency(route) {
           if (!route.enabled) return '已停用';
-          if (!route.entry_enabled || !route.landing_enabled) return '入站已停用';
-          if (!this.endpointAddress(route.landing_node_id, route.landing_port)) return '等待落地地址';
+          if (!route.entry_enabled || !route.landing_enabled) return '端点已停用';
+          if (!this.routeEndpointAddress(route, 'landing')) return '等待落地地址';
+          if (route.entry_type === 'external') return '由订阅客户端建立链路';
           const node = this.nodes.find(node => node.id === route.entry_node_id);
           if (!node?.online) return '入口 Agent 离线';
           if (!node.sync_version || node.metrics?.ping_version !== node.sync_version) return '等待探测';
@@ -970,7 +1239,7 @@
           return latency < 0 ? '探测无响应' : latency.toFixed(1) + ' ms';
         },
         protocolLabel(protocol) {
-          return { 'vless-reality': 'VLESS + Reality', hy2: 'Hysteria2', ss2022: 'SS-2022', trojan: 'Trojan' }[protocol] || protocol;
+          return { 'vless-reality': 'VLESS + Reality', hy2: 'Hysteria2', ss2022: 'SS-2022', trojan: 'Trojan', vless: 'VLESS', ss: 'Shadowsocks', socks5: 'SOCKS5', http: 'HTTP(S)' }[protocol] || protocol;
         },
         protocolFields() {
           if (this.draft.protocol === 'vless-reality') return [
@@ -1017,7 +1286,7 @@
         errorText(error) {
           const messages = {
             'invalid password': '密码不正确。',
-            'not found': '主机已删除或不存在。',
+            'not found': '资源已删除或不存在。',
             'node name is required': '请输入主机名称。',
             'role must be line, landing, or both': '请选择有效角色。',
             'inbound name is required': '请输入入站名称。',

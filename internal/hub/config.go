@@ -32,6 +32,9 @@ func (state *nodeState) queueConfig() {
 }
 
 func (h *Hub) ConfigChanged(ids ...string) {
+	if len(ids) == 0 {
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -39,6 +42,9 @@ func (h *Hub) ConfigChanged(ids ...string) {
 	}
 	queued := make(map[string]bool, len(ids))
 	for _, id := range ids {
+		if id == "" { // An external entry has no Agent.
+			continue
+		}
 		if state, ok := h.nodes[id]; ok && state.conn != nil && !queued[id] {
 			state.queueConfig()
 			h.nodes[id] = state

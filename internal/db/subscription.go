@@ -6,9 +6,10 @@ import (
 )
 
 type SubscriptionInputs struct {
-	Routes   []Route
-	Nodes    map[string]Node
-	Inbounds map[string]Inbound
+	Routes        []Route
+	Nodes         map[string]Node
+	Inbounds      map[string]Inbound
+	ExternalNodes map[string]ExternalNode
 }
 
 // SubscriptionInputs keeps the routes, addresses and credentials in one read snapshot.
@@ -25,8 +26,19 @@ func (s *Store) SubscriptionInputs(ctx context.Context) (SubscriptionInputs, err
 	}
 	inputs := SubscriptionInputs{
 		Routes: routes, Nodes: make(map[string]Node), Inbounds: make(map[string]Inbound),
+		ExternalNodes: make(map[string]ExternalNode),
 	}
 	for _, route := range routes {
+		for _, id := range []string{route.EntryExternalID, route.LandingExternalID} {
+			if _, ok := inputs.ExternalNodes[id]; id == "" || ok {
+				continue
+			}
+			node, err := getExternalNode(ctx, tx, id)
+			if err != nil {
+				return SubscriptionInputs{}, err
+			}
+			inputs.ExternalNodes[id] = node
+		}
 		for _, nodeID := range []string{route.EntryNodeID, route.LandingNodeID} {
 			if _, ok := inputs.Nodes[nodeID]; nodeID == "" || ok {
 				continue

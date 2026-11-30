@@ -37,6 +37,11 @@ func (f testGeoIPTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 func startTestServerWithGeoIP(t *testing.T, resolver *geoip.Resolver) (*httptest.Server, *db.Store, *hub.Hub) {
 	t.Helper()
+	return startTestServerWithClients(t, resolver, externalHTTPClient())
+}
+
+func startTestServerWithClients(t *testing.T, resolver *geoip.Resolver, client *http.Client) (*httptest.Server, *db.Store, *hub.Hub) {
+	t.Helper()
 	t.Setenv("PULSERELAY_ADMIN_PASS", testPassword)
 	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -44,7 +49,7 @@ func startTestServerWithGeoIP(t *testing.T, resolver *geoip.Resolver) (*httptest
 	}
 	t.Cleanup(func() { store.Close() })
 	agents := hub.New(nil)
-	router, err := newRouter(t.Context(), store, agents, false, resolver)
+	router, err := newRouterWithExternalClient(t.Context(), store, agents, false, resolver, client)
 	if err != nil {
 		t.Fatal(err)
 	}

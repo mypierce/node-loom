@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
 
 	"pulse-relay/internal/db"
@@ -33,13 +32,19 @@ func CompileNode(nodeID string, inbounds []db.Inbound, routes []db.Route, landin
 		}
 
 		landing := landings[route.LandingInboundID]
-		host := ConnectionHost(landing.Node)
-		available := landing.Inbound.Enabled && host != ""
+		if route.LandingType == db.External {
+			landing = landings[route.LandingExternalID]
+		}
+		endpoint := managedEndpoint(landing.Node, landing.Inbound)
+		if landing.External != nil {
+			endpoint = externalEndpoint(*landing.External)
+		}
+		available := endpoint.usable()
 		if route.Mode == db.RelaySingbox {
 			rule := singboxRouteRule{Inbound: []string{route.EntryInboundID}, Action: "reject"}
 			if available {
 				tag := "relay-" + route.ID
-				out, err := landingOutbound(tag, host, landing.Inbound)
+				out, err := endpoint.outbound(tag)
 				if err != nil {
 					return proto.ApplyConfig{}, fmt.Errorf("route %q: %w", route.Name, err)
 				}
@@ -55,16 +60,25 @@ func CompileNode(nodeID string, inbounds []db.Inbound, routes []db.Route, landin
 			continue
 		}
 
-		remote := net.JoinHostPort(host, strconv.Itoa(landing.Inbound.ListenPort))
+		remote := endpoint.address()
 		config.PingTargets[route.ID] = remote
-		if landing.Inbound.Protocol == db.Hysteria2 {
+		if endpoint.protocol() == db.Hysteria2 {
 			if config.PingProtocols == nil {
 				config.PingProtocols = make(map[string]string)
 			}
 			config.PingProtocols[route.ID] = proto.PingProtocolQUIC
+			if endpoint.external != nil {
+				options, err := ExternalOptions(endpoint.external.ExternalNodeFields)
+				if err != nil {
+					return proto.ApplyConfig{}, fmt.Errorf("route %q: %w", route.Name, err)
+				}
+				if options.Obfs != "" {
+					config.PingProtocols[route.ID] = proto.PingProtocolQUICObfsPrefix + options.Obfs + ":" + options.ObfsPassword
+				}
+			}
 		}
 		if route.Mode == db.RelayRealm {
-			writeRealmEndpoint(&realm, route.EntryListenPort, remote, landing.Inbound.Protocol)
+			writeRealmEndpoint(&realm, route.EntryListenPort, remote, endpoint.protocol())
 		}
 	}
 

@@ -34,7 +34,11 @@ type Register struct {
 }
 
 // PingProtocolQUIC indicates a UDP-only landing where TCP cannot measure latency.
-const PingProtocolQUIC = "quic"
+const (
+	PingProtocolQUIC = "quic"
+	// Keep the existing wire fields so older agents can still apply the bundle.
+	PingProtocolQUICObfsPrefix = "quic+"
+)
 
 type Metrics struct {
 	CPUPct      float64            `json:"cpu_pct"`

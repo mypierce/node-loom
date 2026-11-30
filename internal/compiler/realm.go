@@ -19,7 +19,7 @@ func writeRealmEndpoint(config *strings.Builder, port int, remote, protocol stri
 	switch protocol {
 	case db.Hysteria2:
 		config.WriteString("[endpoints.network]\nuse_udp = true\nno_tcp = true\n")
-	case db.Shadowsocks:
+	case db.Shadowsocks, db.ShadowsocksAEAD, db.SOCKS5:
 		config.WriteString("[endpoints.network]\nuse_udp = true\n")
 	}
 }

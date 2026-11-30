@@ -9,7 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -42,13 +45,38 @@ type singboxOutbound struct {
 	Flow           string            `json:"flow,omitempty"`
 	Method         string            `json:"method,omitempty"`
 	Password       string            `json:"password,omitempty"`
+	Username       string            `json:"username,omitempty"`
+	Version        string            `json:"version,omitempty"`
+	Network        string            `json:"network,omitempty"`
+	Path           string            `json:"path,omitempty"`
+	Plugin         string            `json:"plugin,omitempty"`
+	PluginOptions  string            `json:"plugin_opts,omitempty"`
+	Transport      *singboxTransport `json:"transport,omitempty"`
+	Obfs           *singboxObfs      `json:"obfs,omitempty"`
 	TLS            *singboxClientTLS `json:"tls,omitempty"`
+}
+
+type singboxTransport struct {
+	Type                string            `json:"type"`
+	Path                string            `json:"path,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	MaxEarlyData        int               `json:"max_early_data,omitempty"`
+	EarlyDataHeaderName string            `json:"early_data_header_name,omitempty"`
+	ServiceName         string            `json:"service_name,omitempty"`
+}
+
+type singboxObfs struct {
+	Type     string `json:"type"`
+	Password string `json:"password"`
+	MinSize  int    `json:"min_packet_size,omitempty"`
+	MaxSize  int    `json:"max_packet_size,omitempty"`
 }
 
 type singboxClientTLS struct {
 	Enabled    bool                  `json:"enabled"`
 	ServerName string                `json:"server_name,omitempty"`
 	Insecure   bool                  `json:"insecure,omitempty"`
+	ALPN       []string              `json:"alpn,omitempty"`
 	UTLS       *singboxUTLS          `json:"utls,omitempty"`
 	Reality    *singboxClientReality `json:"reality,omitempty"`
 }
@@ -173,6 +201,90 @@ func landingOutbound(tag, host string, inbound db.Inbound) (singboxOutbound, err
 		out.Method, out.Password = server.Method, server.Password
 	}
 	return out, nil
+}
+
+func externalOutbound(tag, host string, port int, node db.ExternalNode) (singboxOutbound, error) {
+	p, err := ExternalOptions(node.ExternalNodeFields)
+	if err != nil {
+		return singboxOutbound{}, err
+	}
+	out := singboxOutbound{Tag: tag, Server: host, ServerPort: port}
+	if net.ParseIP(host) == nil {
+		out.DomainResolver = "local"
+	}
+	switch node.Protocol {
+	case db.VLESS, db.VLESSReality:
+		out.Type, out.UUID, out.Flow = "vless", p.UUID, p.Flow
+	case db.Hysteria2, db.Trojan:
+		out.Type, out.Password = "hysteria2", p.Password
+		if node.Protocol == db.Trojan {
+			out.Type = "trojan"
+		}
+		if p.Obfs != "" {
+			out.Obfs = &singboxObfs{Type: p.Obfs, Password: p.ObfsPassword, MinSize: p.ObfsMinSize, MaxSize: p.ObfsMaxSize}
+		}
+	case db.Shadowsocks, db.ShadowsocksAEAD:
+		out.Type, out.Method, out.Password = "shadowsocks", p.Method, p.Password
+		out.Plugin, out.PluginOptions = p.Plugin, encodePluginOptions(p.PluginOptions)
+	case db.SOCKS5:
+		out.Type, out.Version, out.Username, out.Password = "socks", "5", p.Username, p.Password
+	case db.HTTPProxy:
+		out.Type, out.Username, out.Password, out.Path = "http", p.Username, p.Password, p.HTTPPath
+	}
+	if p.UDP != nil && !*p.UDP && (out.Type == "socks" || out.Type == "shadowsocks") {
+		out.Network = "tcp"
+	}
+	if p.TLS {
+		if p.ServerName == "" && host != node.Server {
+			p.ServerName = node.Server
+		}
+		out.TLS = &singboxClientTLS{Enabled: true, ServerName: p.ServerName, Insecure: p.Insecure, ALPN: p.ALPN}
+		if p.Fingerprint != "" && node.Protocol != db.Hysteria2 {
+			out.TLS.UTLS = &singboxUTLS{Enabled: true, Fingerprint: p.Fingerprint}
+		}
+		if p.PublicKey != "" {
+			out.TLS.Reality = &singboxClientReality{Enabled: true, PublicKey: p.PublicKey, ShortID: p.ShortID}
+		}
+	}
+	switch p.Network {
+	case "ws":
+		if (host != node.Server || port != node.Port) && !hasHostHeader(p.WSHeaders) {
+			if p.WSHeaders == nil {
+				p.WSHeaders = make(map[string]string)
+			}
+			authority := net.JoinHostPort(node.Server, strconv.Itoa(node.Port))
+			if p.TLS && node.Port == 443 || !p.TLS && node.Port == 80 {
+				authority = strings.TrimSuffix(authority, ":"+strconv.Itoa(node.Port))
+			}
+			p.WSHeaders["Host"] = authority
+		}
+		out.Transport = &singboxTransport{Type: "ws", Path: p.WSPath, Headers: p.WSHeaders,
+			MaxEarlyData: p.WSEarlyData, EarlyDataHeaderName: p.WSEarlyHeader}
+	case "grpc":
+		out.Transport = &singboxTransport{Type: "grpc", ServiceName: p.GRPCService}
+	}
+	return out, nil
+}
+
+func hasHostHeader(headers map[string]string) bool {
+	for name := range headers {
+		if strings.EqualFold(name, "Host") {
+			return true
+		}
+	}
+	return false
+}
+
+func encodePluginOptions(options map[string]string) string {
+	var parts []string
+	for _, key := range slices.Sorted(maps.Keys(options)) {
+		part := key
+		if options[key] != "" {
+			part += "=" + options[key]
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, ";")
 }
 
 func ValidateParameters(protocol string, raw json.RawMessage) error {

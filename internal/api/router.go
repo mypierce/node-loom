@@ -19,16 +19,18 @@ import (
 )
 
 type server struct {
-	ctx          context.Context
-	store        *db.Store
-	hub          *hub.Hub
-	geoIP        *geoip.Resolver
-	passwordHash string
-	secureCookie bool
-	sessionsMu   sync.Mutex
-	sessions     map[string]time.Time
-	topologyMu   sync.Mutex      // Serializes mutations and their dependency notifications.
-	geoAttempted map[string]bool // Guarded by topologyMu.
+	ctx            context.Context
+	store          *db.Store
+	hub            *hub.Hub
+	geoIP          *geoip.Resolver
+	passwordHash   string
+	secureCookie   bool
+	sessionsMu     sync.Mutex
+	sessions       map[string]time.Time
+	topologyMu     sync.Mutex      // Serializes mutations and their dependency notifications.
+	geoAttempted   map[string]bool // Guarded by topologyMu.
+	externalHTTP   *http.Client
+	syncingSources map[string]bool // Guarded by topologyMu.
 }
 
 func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool) (http.Handler, error) {
@@ -36,6 +38,11 @@ func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 }
 
 func newRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool, resolver *geoip.Resolver) (http.Handler, error) {
+	return newRouterWithExternalClient(ctx, store, agents, secureCookie, resolver, externalHTTPClient())
+}
+
+func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool,
+	resolver *geoip.Resolver, client *http.Client) (http.Handler, error) {
 	setting, err := store.Setting(ctx, db.AdminPasswordHash)
 	if err != nil {
 		return nil, err
@@ -43,7 +50,7 @@ func newRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 	s := &server{
 		ctx: ctx, store: store, hub: agents, geoIP: resolver, passwordHash: setting.Value,
 		secureCookie: secureCookie, sessions: make(map[string]time.Time),
-		geoAttempted: make(map[string]bool),
+		geoAttempted: make(map[string]bool), externalHTTP: client, syncingSources: make(map[string]bool),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Index)
@@ -75,6 +82,18 @@ func newRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCook
 	mux.HandleFunc("POST /api/settings/enroll-token/rotate", s.requireLogin(s.rotateEnrollToken))
 	mux.HandleFunc("GET /api/subscription/preview", s.requireLogin(s.subscriptionPreview))
 
+	mux.HandleFunc("GET /api/external-sources", s.requireLogin(s.listExternalSources))
+	mux.HandleFunc("POST /api/external-sources", s.requireLogin(s.createExternalSource))
+	mux.HandleFunc("PUT /api/external-sources/{id}", s.requireLogin(s.updateExternalSource))
+	mux.HandleFunc("POST /api/external-sources/{id}/sync", s.requireLogin(s.syncExternalSource))
+	mux.HandleFunc("DELETE /api/external-sources/{id}", s.requireLogin(s.deleteExternalSource))
+	mux.HandleFunc("GET /api/external-nodes", s.requireLogin(s.listExternalNodes))
+	mux.HandleFunc("POST /api/external-nodes/import", s.requireLogin(s.importExternalNodes))
+	mux.HandleFunc("PUT /api/external-nodes/{id}", s.requireLogin(s.updateExternalNode))
+	mux.HandleFunc("DELETE /api/external-nodes/{id}", s.requireLogin(s.deleteExternalNode))
+	mux.HandleFunc("POST /api/external-nodes/{id}/probe", s.requireLogin(s.probeExternalNode))
+	go s.runExternalSync(ctx)
+
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "cross-origin request")
@@ -96,12 +115,16 @@ func writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return readJSONLimit(w, r, dst, 8<<10)
+}
+
+func readJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "application/json required")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
@@ -119,13 +142,14 @@ func handleDBError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
-	case errors.Is(err, db.ErrPortConflict), errors.Is(err, db.ErrRouteInboundConflict):
+	case errors.Is(err, db.ErrPortConflict), errors.Is(err, db.ErrRouteInboundConflict), errors.Is(err, db.ErrExternalStale):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrNodeName), errors.Is(err, db.ErrNodeRole),
 		errors.Is(err, db.ErrInboundName), errors.Is(err, db.ErrInboundProtocol),
 		errors.Is(err, db.ErrInboundPort), errors.Is(err, db.ErrInboundConfig),
 		errors.Is(err, db.ErrRouteName), errors.Is(err, db.ErrRouteMode),
-		errors.Is(err, db.ErrRouteFields), errors.Is(err, db.ErrRouteReference):
+		errors.Is(err, db.ErrRouteFields), errors.Is(err, db.ErrRouteReference),
+		errors.Is(err, db.ErrExternalSource), errors.Is(err, db.ErrExternalNode):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		slog.Error("database request failed", "error", err)

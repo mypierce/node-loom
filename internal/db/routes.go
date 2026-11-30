@@ -16,6 +16,8 @@ const (
 	RelayRealm   = "relay_realm"
 	RelaySingbox = "relay_singbox"
 	ClientChain  = "client_chain"
+	Managed      = "managed"
+	External     = "external"
 )
 
 var (
@@ -33,19 +35,24 @@ type Route struct {
 }
 
 type RouteFields struct {
-	Name             string `json:"name"`
-	Mode             string `json:"mode"`
-	EntryNodeID      string `json:"entry_node_id"`
-	EntryListenPort  int    `json:"entry_listen_port"`
-	EntryInboundID   string `json:"entry_inbound_id"`
-	LandingNodeID    string `json:"landing_node_id"`
-	LandingInboundID string `json:"landing_inbound_id"`
-	Enabled          bool   `json:"enabled"`
-	SortOrder        int    `json:"sort_order"`
+	Name              string `json:"name"`
+	Mode              string `json:"mode"`
+	EntryNodeID       string `json:"entry_node_id"`
+	EntryListenPort   int    `json:"entry_listen_port"`
+	EntryInboundID    string `json:"entry_inbound_id"`
+	LandingNodeID     string `json:"landing_node_id"`
+	LandingInboundID  string `json:"landing_inbound_id"`
+	EntryType         string `json:"entry_type"`
+	EntryExternalID   string `json:"entry_external_id"`
+	LandingType       string `json:"landing_type"`
+	LandingExternalID string `json:"landing_external_id"`
+	Enabled           bool   `json:"enabled"`
+	SortOrder         int    `json:"sort_order"`
 }
 
-const routeColumns = `id, created_at, name, mode, entry_node_id, COALESCE(entry_listen_port, 0),
-	COALESCE(entry_inbound_id, ''), COALESCE(landing_node_id, ''), COALESCE(landing_inbound_id, ''), enabled, sort_order`
+const routeColumns = `id, created_at, name, mode, COALESCE(entry_node_id, ''), COALESCE(entry_listen_port, 0),
+	COALESCE(entry_inbound_id, ''), COALESCE(landing_node_id, ''), COALESCE(landing_inbound_id, ''), enabled, sort_order,
+	entry_type, entry_external_id, landing_type, landing_external_id`
 
 func (f RouteFields) validate(ctx context.Context, tx *sql.Tx, id string) error {
 	if f.Name == "" {
@@ -65,23 +72,49 @@ func (f RouteFields) validate(ctx context.Context, tx *sql.Tx, id string) error 
 		return ErrRouteMode
 	}
 
-	if _, err := scanNode(tx.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE id = ?", f.EntryNodeID)); err != nil {
-		return routeReference("entry_node_id", err)
-	}
-	if f.Mode != RelayRealm {
-		inbound, err := routeInbound(ctx, tx, "entry_inbound_id", f.EntryInboundID, f.EntryNodeID)
-		if err != nil {
+	if f.EntryType == External {
+		if f.EntryNodeID != "" || f.EntryInboundID != "" || (f.Mode != Direct && f.Mode != ClientChain) {
+			return fmt.Errorf("%w: external entries are supported only by direct and client_chain", ErrRouteFields)
+		}
+		if err := routeExternal(ctx, tx, "entry_external_id", f.EntryExternalID); err != nil {
 			return err
 		}
-		if f.EntryListenPort != 0 && f.EntryListenPort != inbound.ListenPort {
-			return fmt.Errorf("%w: entry_listen_port must match the entry inbound's port", ErrRouteFields)
+	} else {
+		if f.EntryType != Managed || f.EntryExternalID != "" {
+			return fmt.Errorf("%w: invalid managed entry", ErrRouteFields)
+		}
+		if _, err := scanNode(tx.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE id = ?", f.EntryNodeID)); err != nil {
+			return routeReference("entry_node_id", err)
+		}
+		if f.Mode != RelayRealm {
+			inbound, err := routeInbound(ctx, tx, "entry_inbound_id", f.EntryInboundID, f.EntryNodeID)
+			if err != nil {
+				return err
+			}
+			if f.EntryListenPort != 0 && f.EntryListenPort != inbound.ListenPort {
+				return fmt.Errorf("%w: entry_listen_port must match the entry inbound's port", ErrRouteFields)
+			}
 		}
 	}
-	if f.Mode == Direct {
-		if f.LandingNodeID != "" || f.LandingInboundID != "" {
-			return fmt.Errorf("%w: direct only uses the entry node and inbound", ErrRouteFields)
+	switch {
+	case f.Mode == Direct:
+		if f.LandingNodeID != "" || f.LandingInboundID != "" || f.LandingExternalID != "" || f.LandingType != Managed {
+			return fmt.Errorf("%w: direct only uses the entry endpoint", ErrRouteFields)
 		}
-	} else {
+	case f.LandingType == External:
+		if f.LandingNodeID != "" || f.LandingInboundID != "" {
+			return fmt.Errorf("%w: external landing cannot specify a managed node or inbound", ErrRouteFields)
+		}
+		if err := routeExternal(ctx, tx, "landing_external_id", f.LandingExternalID); err != nil {
+			return err
+		}
+		if f.EntryExternalID == f.LandingExternalID {
+			return fmt.Errorf("%w: entry and landing endpoints must differ", ErrRouteFields)
+		}
+	default:
+		if f.LandingType != Managed || f.LandingExternalID != "" {
+			return fmt.Errorf("%w: invalid managed landing", ErrRouteFields)
+		}
 		if _, err := routeInbound(ctx, tx, "landing_inbound_id", f.LandingInboundID, f.LandingNodeID); err != nil {
 			return err
 		}
@@ -101,9 +134,9 @@ func (f RouteFields) validate(ctx context.Context, tx *sql.Tx, id string) error 
 		if conflict {
 			return ErrPortConflict
 		}
-	case f.Enabled && (f.Mode == Direct || f.Mode == RelaySingbox):
+	case f.EntryType == Managed && f.Enabled && (f.Mode == Direct || f.Mode == RelaySingbox):
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routes
-			WHERE entry_inbound_id = ? AND enabled = 1 AND mode IN ('direct', 'relay_singbox') AND id <> ?)`,
+			WHERE entry_type = 'managed' AND entry_inbound_id = ? AND enabled = 1 AND mode IN ('direct', 'relay_singbox') AND id <> ?)`,
 			f.EntryInboundID, id).Scan(&conflict); err != nil {
 			return err
 		}
@@ -132,9 +165,15 @@ func routeInbound(ctx context.Context, tx *sql.Tx, field, id, nodeID string) (In
 	return inbound, nil
 }
 
+func routeExternal(ctx context.Context, tx *sql.Tx, field, id string) error {
+	_, err := getExternalNode(ctx, tx, id)
+	return routeReference(field, err)
+}
+
 func (r *Route) scanFields() []any {
 	return []any{&r.ID, &r.CreatedAt, &r.Name, &r.Mode, &r.EntryNodeID, &r.EntryListenPort,
-		&r.EntryInboundID, &r.LandingNodeID, &r.LandingInboundID, &r.Enabled, &r.SortOrder}
+		&r.EntryInboundID, &r.LandingNodeID, &r.LandingInboundID, &r.Enabled, &r.SortOrder,
+		&r.EntryType, &r.EntryExternalID, &r.LandingType, &r.LandingExternalID}
 }
 
 func scanRoute(row interface{ Scan(...any) error }) (Route, error) {
@@ -189,6 +228,12 @@ func (s *Store) UpdateRoute(ctx context.Context, id string, fields RouteFields) 
 
 func (s *Store) saveRoute(ctx context.Context, id string, fields RouteFields, create bool) (Route, error) {
 	fields.Name = strings.TrimSpace(fields.Name)
+	if fields.EntryType == "" {
+		fields.EntryType = Managed
+	}
+	if fields.LandingType == "" {
+		fields.LandingType = Managed
+	}
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return Route{}, err
@@ -204,12 +249,15 @@ func (s *Store) saveRoute(ctx context.Context, id string, fields RouteFields, cr
 	}
 
 	args := []any{fields.Name, fields.Mode, fields.EntryNodeID, fields.EntryListenPort,
-		fields.EntryInboundID, fields.LandingNodeID, fields.LandingInboundID, fields.Enabled, fields.SortOrder, id}
-	query := `UPDATE routes SET name = ?, mode = ?, entry_node_id = ?, entry_listen_port = ?,
-		entry_inbound_id = ?, landing_node_id = ?, landing_inbound_id = ?, enabled = ?, sort_order = ? WHERE id = ?`
+		fields.EntryInboundID, fields.LandingNodeID, fields.LandingInboundID, fields.Enabled, fields.SortOrder,
+		fields.EntryType, fields.EntryExternalID, fields.LandingType, fields.LandingExternalID, id}
+	query := `UPDATE routes SET name = ?, mode = ?, entry_node_id = NULLIF(?, ''), entry_listen_port = ?,
+		entry_inbound_id = ?, landing_node_id = ?, landing_inbound_id = ?, enabled = ?, sort_order = ?,
+		entry_type = ?, entry_external_id = ?, landing_type = ?, landing_external_id = ? WHERE id = ?`
 	if create {
 		query = `INSERT INTO routes (name, mode, entry_node_id, entry_listen_port, entry_inbound_id,
-			landing_node_id, landing_inbound_id, enabled, sort_order, id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			landing_node_id, landing_inbound_id, enabled, sort_order, entry_type, entry_external_id, landing_type,
+			landing_external_id, id, created_at) VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		args = append(args, time.Now().Unix())
 	}
 	route, err := scanRoute(tx.QueryRowContext(ctx, query+" RETURNING "+routeColumns, args...))
@@ -226,10 +274,10 @@ func (s *Store) DeleteRoute(ctx context.Context, id string) (Route, error) {
 // DependentEntries returns the entry nodes whose compiled config uses a landing node
 // or a particular inbound. Capture these before deleting a referenced record.
 func (s *Store) DependentEntries(ctx context.Context, nodeID, inboundID string) ([]string, error) {
-	query := "SELECT DISTINCT entry_node_id FROM routes WHERE enabled = 1 AND landing_node_id = ?"
+	query := "SELECT DISTINCT entry_node_id FROM routes WHERE entry_node_id IS NOT NULL AND enabled = 1 AND landing_node_id = ?"
 	args := []any{nodeID}
 	if inboundID != "" {
-		query = "SELECT DISTINCT entry_node_id FROM routes WHERE enabled = 1 AND (entry_inbound_id = ? OR landing_inbound_id = ?)"
+		query = "SELECT DISTINCT entry_node_id FROM routes WHERE entry_node_id IS NOT NULL AND enabled = 1 AND (entry_inbound_id = ? OR landing_inbound_id = ?)"
 		args = []any{inboundID, inboundID}
 	}
 	rows, err := s.QueryContext(ctx, query, args...)

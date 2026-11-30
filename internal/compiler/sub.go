@@ -28,16 +28,49 @@ type PublishedRoute struct {
 	Mode     string `json:"mode"`
 	Protocol string `json:"protocol"`
 	Address  string `json:"address"`
+	URI      bool   `json:"uri"`
 }
 
 type subscriptionEndpoint struct {
-	host    string
-	port    int
-	inbound db.Inbound
+	host     string
+	port     int
+	inbound  db.Inbound
+	external *db.ExternalNode
+}
+
+func managedEndpoint(node db.Node, inbound db.Inbound) subscriptionEndpoint {
+	return subscriptionEndpoint{host: ConnectionHost(node), port: inbound.ListenPort, inbound: inbound}
+}
+
+func externalEndpoint(node db.ExternalNode) subscriptionEndpoint {
+	return subscriptionEndpoint{host: node.Server, port: node.Port, external: &node}
 }
 
 func (e subscriptionEndpoint) usable() bool {
-	return e.host != "" && e.port > 0 && e.inbound.Enabled
+	return e.host != "" && e.port > 0 && (e.external != nil && e.external.Enabled || e.inbound.Enabled)
+}
+
+func (e subscriptionEndpoint) protocol() string {
+	if e.external != nil {
+		return e.external.Protocol
+	}
+	return e.inbound.Protocol
+}
+
+func (e subscriptionEndpoint) dialerKey() string {
+	if e.external != nil {
+		return "external:" + e.external.ID
+	}
+	return "managed:" + e.inbound.ID
+}
+
+func (e subscriptionEndpoint) outbound(tag string) (singboxOutbound, error) {
+	if e.external != nil {
+		return externalOutbound(tag, e.host, e.port, *e.external)
+	}
+	out, err := landingOutbound(tag, e.host, e.inbound)
+	out.ServerPort = e.port
+	return out, err
 }
 
 func (e subscriptionEndpoint) address() string {
@@ -60,22 +93,26 @@ func subscriptionRoutes(inputs db.SubscriptionInputs) ([]subscriptionRoute, prox
 		if !route.Enabled {
 			continue
 		}
-		entry := inputs.Inbounds[route.EntryInboundID]
-		landing := inputs.Inbounds[route.LandingInboundID]
-		entryHost := ConnectionHost(inputs.Nodes[route.EntryNodeID])
+		endpoint := managedEndpoint(inputs.Nodes[route.EntryNodeID], inputs.Inbounds[route.EntryInboundID])
+		if route.EntryType == db.External {
+			endpoint = externalEndpoint(inputs.ExternalNodes[route.EntryExternalID])
+		}
 		// Both server-side relay modes also need a reachable landing address.
 		var upstream subscriptionEndpoint
-		endpoint := subscriptionEndpoint{entryHost, entry.ListenPort, entry}
 		switch route.Mode {
 		case db.Direct:
 		case db.RelayRealm, db.RelaySingbox, db.ClientChain:
-			remote := subscriptionEndpoint{ConnectionHost(inputs.Nodes[route.LandingNodeID]), landing.ListenPort, landing}
+			remote := managedEndpoint(inputs.Nodes[route.LandingNodeID], inputs.Inbounds[route.LandingInboundID])
+			if route.LandingType == db.External {
+				remote = externalEndpoint(inputs.ExternalNodes[route.LandingExternalID])
+			}
 			if !remote.usable() {
 				continue
 			}
 			switch route.Mode {
 			case db.RelayRealm:
-				endpoint = subscriptionEndpoint{entryHost, route.EntryListenPort, landing}
+				endpoint = remote
+				endpoint.host, endpoint.port = ConnectionHost(inputs.Nodes[route.EntryNodeID]), route.EntryListenPort
 			case db.ClientChain:
 				upstream, endpoint = endpoint, remote
 				if !upstream.usable() {
@@ -90,7 +127,8 @@ func subscriptionRoutes(inputs db.SubscriptionInputs) ([]subscriptionRoute, prox
 		}
 		routes = append(routes, subscriptionRoute{
 			PublishedRoute: PublishedRoute{ID: route.ID, Name: names.take(route.Name), Mode: route.Mode,
-				Protocol: endpoint.inbound.Protocol, Address: endpoint.address()},
+				Protocol: endpoint.protocol(), Address: endpoint.address(),
+				URI: route.Mode != db.ClientChain && endpoint.protocol() != db.SOCKS5 && endpoint.protocol() != db.HTTPProxy},
 			endpoint: endpoint, upstream: upstream,
 		})
 	}
@@ -143,7 +181,7 @@ func CompileClashSubscription(inputs db.SubscriptionInputs) ([]byte, error) {
 			return nil, fmt.Errorf("route %q: %w", route.Name, err)
 		}
 		if route.Mode == db.ClientChain {
-			id := route.upstream.inbound.ID
+			id := route.upstream.dialerKey()
 			dialer, exists := dialers[id]
 			if !exists {
 				dialer = names.take(route.Name + " · 线路")
@@ -178,26 +216,97 @@ func CompileClashSubscription(inputs db.SubscriptionInputs) ([]byte, error) {
 }
 
 func clashProxy(name string, endpoint subscriptionEndpoint) (map[string]any, error) {
-	out, err := landingOutbound(name, endpoint.host, endpoint.inbound)
+	out, err := endpoint.outbound(name)
 	if err != nil {
 		return nil, err
 	}
 	proxy := map[string]any{"name": name, "type": out.Type, "server": endpoint.host, "port": endpoint.port, "udp": true}
+	if endpoint.external != nil {
+		p, err := ExternalOptions(endpoint.external.ExternalNodeFields)
+		if err != nil {
+			return nil, err
+		}
+		if p.UDP != nil {
+			proxy["udp"] = *p.UDP
+		}
+		if p.Plugin != "" {
+			plugin := p.Plugin
+			if plugin == "obfs-local" {
+				plugin = "obfs"
+			}
+			proxy["plugin"], proxy["plugin-opts"] = plugin, p.PluginOptions
+		}
+		if out.Type == "hysteria2" && p.Fingerprint != "" {
+			proxy["client-fingerprint"] = p.Fingerprint
+		}
+	}
+	if out.TLS != nil {
+		proxy["skip-cert-verify"] = out.TLS.Insecure
+		if out.TLS.ServerName != "" {
+			key := "sni"
+			if out.Type == "vless" {
+				key = "servername"
+			}
+			proxy[key] = out.TLS.ServerName
+		}
+		if out.TLS.UTLS != nil {
+			proxy["client-fingerprint"] = out.TLS.UTLS.Fingerprint
+		}
+		if len(out.TLS.ALPN) > 0 {
+			proxy["alpn"] = out.TLS.ALPN
+		}
+		if out.TLS.Reality != nil {
+			proxy["reality-opts"] = map[string]string{"public-key": out.TLS.Reality.PublicKey, "short-id": out.TLS.Reality.ShortID}
+		}
+	}
 	switch out.Type {
 	case "vless":
-		proxy["uuid"], proxy["tls"], proxy["network"] = out.UUID, true, "tcp"
-		proxy["servername"], proxy["client-fingerprint"] = out.TLS.ServerName, out.TLS.UTLS.Fingerprint
-		proxy["reality-opts"] = map[string]string{"public-key": out.TLS.Reality.PublicKey, "short-id": out.TLS.Reality.ShortID}
+		proxy["uuid"], proxy["tls"], proxy["network"] = out.UUID, out.TLS != nil, "tcp"
 		if out.Flow != "" {
 			proxy["flow"] = out.Flow
 		}
 	case "hysteria2", "trojan":
-		proxy["password"], proxy["skip-cert-verify"] = out.Password, out.TLS.Insecure
-		if out.TLS.ServerName != "" {
-			proxy["sni"] = out.TLS.ServerName
+		proxy["password"] = out.Password
+		if out.Obfs != nil {
+			proxy["obfs"], proxy["obfs-password"] = out.Obfs.Type, out.Obfs.Password
+			if out.Obfs.MinSize != 0 {
+				proxy["obfs-min-packet-size"] = out.Obfs.MinSize
+			}
+			if out.Obfs.MaxSize != 0 {
+				proxy["obfs-max-packet-size"] = out.Obfs.MaxSize
+			}
 		}
 	case "shadowsocks":
 		proxy["type"], proxy["cipher"], proxy["password"] = "ss", out.Method, out.Password
+	case "socks", "http":
+		if out.Type == "socks" {
+			proxy["type"] = "socks5"
+		} else {
+			proxy["tls"], proxy["udp"] = out.TLS != nil, false
+		}
+		if out.Username != "" || out.Password != "" {
+			proxy["username"], proxy["password"] = out.Username, out.Password
+		}
+	}
+	if out.Transport != nil {
+		transport := out.Transport
+		proxy["network"] = transport.Type
+		switch transport.Type {
+		case "ws":
+			opts := map[string]any{"path": transport.Path}
+			if len(transport.Headers) != 0 {
+				opts["headers"] = transport.Headers
+			}
+			if transport.MaxEarlyData != 0 {
+				opts["max-early-data"] = transport.MaxEarlyData
+			}
+			if transport.EarlyDataHeaderName != "" {
+				opts["early-data-header-name"] = transport.EarlyDataHeaderName
+			}
+			proxy["ws-opts"] = opts
+		case "grpc":
+			proxy["grpc-opts"] = map[string]string{"grpc-service-name": transport.ServiceName}
+		}
 	}
 	return proxy, nil
 }
@@ -208,7 +317,7 @@ func CompileURISubscription(inputs db.SubscriptionInputs) ([]byte, SubscriptionM
 	var meta SubscriptionMetadata
 	var links []string
 	for _, route := range routes {
-		if route.Mode == db.ClientChain {
+		if !route.URI {
 			meta.SkippedCount++
 			continue
 		}
@@ -222,7 +331,7 @@ func CompileURISubscription(inputs db.SubscriptionInputs) ([]byte, SubscriptionM
 }
 
 func shareLink(name string, endpoint subscriptionEndpoint) (string, error) {
-	out, err := landingOutbound(name, endpoint.host, endpoint.inbound)
+	out, err := endpoint.outbound(name)
 	if err != nil {
 		return "", err
 	}
@@ -233,33 +342,89 @@ func shareLink(name string, endpoint subscriptionEndpoint) (string, error) {
 	case "vless":
 		userinfo = escapeShareComponent(out.UUID)
 		query.Set("encryption", "none")
-		query.Set("type", "tcp")
-		query.Set("security", "reality")
-		query.Set("sni", out.TLS.ServerName)
-		query.Set("fp", out.TLS.UTLS.Fingerprint)
-		query.Set("pbk", out.TLS.Reality.PublicKey)
-		query.Set("sid", out.TLS.Reality.ShortID)
 		if out.Flow != "" {
 			query.Set("flow", out.Flow)
 		}
 	case "hysteria2", "trojan":
 		userinfo = escapeShareComponent(out.Password)
-		if out.TLS.ServerName != "" {
-			query.Set("sni", out.TLS.ServerName)
-		}
-		query.Set("insecure", "1")
-		if out.Type == "trojan" {
-			query.Set("security", "tls")
-			query.Set("type", "tcp")
-			query.Set("allowInsecure", "1")
+		if out.Obfs != nil {
+			query.Set("obfs", out.Obfs.Type)
+			query.Set("obfs-password", out.Obfs.Password)
+			if out.Obfs.MinSize != 0 {
+				query.Set("obfs-min-packet-size", strconv.Itoa(out.Obfs.MinSize))
+			}
+			if out.Obfs.MaxSize != 0 {
+				query.Set("obfs-max-packet-size", strconv.Itoa(out.Obfs.MaxSize))
+			}
 		}
 	case "shadowsocks":
-		// SIP002 requires percent-encoded userinfo for AEAD-2022.
 		scheme = "ss"
-		userinfo = escapeShareComponent(out.Method) + ":" + escapeShareComponent(out.Password)
+		if ssKeyLength(out.Method) == 0 {
+			userinfo = base64.RawURLEncoding.EncodeToString([]byte(out.Method + ":" + out.Password))
+		} else {
+			// SIP002 requires percent-encoded userinfo for AEAD-2022.
+			userinfo = escapeShareComponent(out.Method) + ":" + escapeShareComponent(out.Password)
+		}
+		if out.Plugin != "" {
+			plugin := out.Plugin
+			if out.PluginOptions != "" {
+				plugin += ";" + out.PluginOptions
+			}
+			query.Set("plugin", plugin)
+		}
+	}
+	if out.Type == "vless" || out.Type == "trojan" {
+		query.Set("type", "tcp")
+		query.Set("security", "none")
+	}
+	if tls := out.TLS; tls != nil {
+		if out.Type != "hysteria2" {
+			query.Set("security", "tls")
+		}
+		if tls.ServerName != "" {
+			query.Set("sni", tls.ServerName)
+		}
+		if tls.UTLS != nil {
+			query.Set("fp", tls.UTLS.Fingerprint)
+		}
+		if tls.Insecure {
+			query.Set("insecure", "1")
+			if out.Type != "hysteria2" {
+				query.Set("allowInsecure", "1")
+			}
+		}
+		if len(tls.ALPN) > 0 {
+			query.Set("alpn", strings.Join(tls.ALPN, ","))
+		}
+		if tls.Reality != nil {
+			query.Set("security", "reality")
+			query.Set("pbk", tls.Reality.PublicKey)
+			query.Set("sid", tls.Reality.ShortID)
+		}
+	}
+	if transport := out.Transport; transport != nil {
+		query.Set("type", transport.Type)
+		switch transport.Type {
+		case "ws":
+			query.Set("path", transport.Path)
+			for key, value := range transport.Headers {
+				if strings.EqualFold(key, "Host") {
+					query.Set("host", value)
+				}
+			}
+			if transport.MaxEarlyData != 0 {
+				query.Set("ed", strconv.Itoa(transport.MaxEarlyData))
+				query.Set("eh", transport.EarlyDataHeaderName)
+			}
+		case "grpc":
+			query.Set("serviceName", transport.ServiceName)
+		}
 	}
 	link := scheme + "://" + userinfo + "@" + endpoint.address()
 	if len(query) > 0 {
+		if out.Type == "shadowsocks" {
+			link += "/"
+		}
 		link += "?" + query.Encode()
 	}
 	return link + "#" + escapeShareComponent(name), nil

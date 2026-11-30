@@ -72,6 +72,22 @@ func TestProbeHysteria2WithSingbox(t *testing.T) {
 	if binary == "" {
 		t.Skip("set PULSERELAY_TEST_SINGBOX to probe a real Hysteria2 listener")
 	}
+	for _, test := range []struct {
+		name, obfs string
+	}{
+		{name: "plain"},
+		{name: "Salamander", obfs: "salamander"},
+		{name: "Gecko", obfs: "gecko"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkHysteria2Listener(t, binary, test.obfs)
+		})
+	}
+}
+
+func checkHysteria2Listener(t *testing.T, binary, obfs string) {
+	const obfsPassword = "test-obfuscation-password"
+	t.Helper()
 	reservation, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -93,18 +109,39 @@ func TestProbeHysteria2WithSingbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if obfs != "" {
+		var bundle struct {
+			Inbounds  []map[string]any `json:"inbounds"`
+			Outbounds json.RawMessage  `json:"outbounds"`
+			Route     json.RawMessage  `json:"route"`
+		}
+		if err := json.Unmarshal(singbox, &bundle); err != nil {
+			t.Fatal(err)
+		}
+		bundle.Inbounds[0]["obfs"] = map[string]string{"type": obfs, "password": obfsPassword}
+		singbox, err = json.Marshal(bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	s, err := NewSupervisor(SupervisorOptions{StateDir: t.TempDir(), SingboxBin: binary})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	config := proto.ApplyConfig{SingboxConfig: singbox}
+	protocol := proto.PingProtocolQUIC
+	if obfs != "" {
+		protocol = proto.PingProtocolQUICObfsPrefix + obfs + ":" + obfsPassword
+	}
+	config := proto.ApplyConfig{SingboxConfig: singbox,
+		PingTargets:   map[string]string{"hy2": net.JoinHostPort("127.0.0.1", strconv.Itoa(address.Port))},
+		PingProtocols: map[string]string{"hy2": protocol},
+	}
 	config.Version = proto.ConfigVersion(config)
 	if err := s.Apply(t.Context(), config); err != nil {
 		t.Fatal(err)
 	}
-	target := pingEndpoint{address: net.JoinHostPort("127.0.0.1", strconv.Itoa(address.Port)), quic: true}
-	if latency := probeLatency(t.Context(), target); latency < 0 {
+	if latency, ok := collectPings(t.Context(), config.PingTargets["hy2"], &config)["hy2"]; !ok || latency < 0 {
 		t.Fatal("the real Hysteria2 listener did not answer the QUIC probe")
 	}
 }

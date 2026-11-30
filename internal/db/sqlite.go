@@ -45,40 +45,6 @@ CREATE TABLE IF NOT EXISTS inbounds (
     UNIQUE(node_id, listen_port)
 );
 
-CREATE TABLE IF NOT EXISTS routes (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    entry_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    entry_listen_port INTEGER DEFAULT 0,
-    entry_inbound_id TEXT DEFAULT '',
-    landing_node_id TEXT DEFAULT '',
-    landing_inbound_id TEXT DEFAULT '',
-    enabled INTEGER NOT NULL DEFAULT 1,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS routes_entry_node ON routes(entry_node_id);
-CREATE INDEX IF NOT EXISTS routes_landing_node ON routes(landing_node_id);
-CREATE INDEX IF NOT EXISTS routes_entry_inbound ON routes(entry_inbound_id);
-CREATE INDEX IF NOT EXISTS routes_landing_inbound ON routes(landing_inbound_id);
-
-CREATE TRIGGER IF NOT EXISTS routes_delete_landing_node AFTER DELETE ON nodes
-BEGIN
-    DELETE FROM routes WHERE landing_node_id = OLD.id;
-END;
-CREATE TRIGGER IF NOT EXISTS routes_delete_inbound AFTER DELETE ON inbounds
-BEGIN
-    DELETE FROM routes WHERE entry_inbound_id = OLD.id OR landing_inbound_id = OLD.id;
-END;
-CREATE TRIGGER IF NOT EXISTS routes_update_entry_port AFTER UPDATE OF listen_port ON inbounds
-WHEN OLD.listen_port <> NEW.listen_port
-BEGIN
-    UPDATE routes SET entry_listen_port = NEW.listen_port
-    WHERE entry_inbound_id = NEW.id AND mode = 'relay_singbox' AND entry_listen_port <> 0;
-END;
-
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -142,6 +108,9 @@ func (s *Store) initialize(ctx context.Context) error {
 		return err
 	}
 	if err := migrateNodeGeoIP(ctx, tx); err != nil {
+		return err
+	}
+	if err := migrateExternalResources(ctx, tx); err != nil {
 		return err
 	}
 	var hash string
