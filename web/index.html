@@ -547,8 +547,14 @@
             </label>
           </div>
           <div class="rule flex flex-wrap items-center justify-between gap-3 pt-3">
-            <label class="flex items-center gap-2"><input x-model="draft.enabled" type="checkbox">启用入站</label>
-            <button class="button" type="button" @click="generateService">一键生成密钥 / 配置</button>
+            <div class="flex flex-wrap items-center gap-4">
+              <label class="flex items-center gap-2"><input x-model="draft.enabled" type="checkbox">启用入站</label>
+              <label x-show="!draft.id" class="flex items-center gap-2"><input x-model="draft.auto_direct_route" type="checkbox">同时在链路编排添加直连</label>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button x-show="!draft.id" class="button" type="button" @click="randomizeNewService">随机端口 / SNI</button>
+              <button class="button" type="button" @click="generateService(false)">一键生成密钥 / 配置</button>
+            </div>
           </div>
           <template x-for="field in protocolFields()" :key="field.key">
             <label class="block">
@@ -703,7 +709,7 @@
   <noscript><p class="shell">请启用 JavaScript 以使用探针面板。</p></noscript>
 
   <script>
-    const emptyInbound = () => ({ name: '', protocol: 'vless-reality', listen_port: 443, enabled: true, config_json: {} });
+    const emptyInbound = () => ({ name: '', protocol: 'vless-reality', listen_port: 443, enabled: true, auto_direct_route: true, config_json: {} });
 
     const emptyRoute = () => ({ name: '', mode: 'direct', entry_node_id: '', entry_listen_port: '',
       entry_inbound_id: '', landing_node_id: '', landing_inbound_id: '', entry_type: 'managed',
@@ -1088,22 +1094,55 @@
           this.serviceToDelete = null;
           this.dialogError = '';
         },
+        randomServicePort() {
+          const used = new Set(this.inbounds.map(inbound => Number(inbound.listen_port)));
+          for (let attempt = 0; attempt < 64; attempt++) {
+            const port = 20000 + Math.floor(Math.random() * 40000);
+            if (!used.has(port)) return port;
+          }
+          return 20443;
+        },
         editService(inbound = null) {
-          this.draft = inbound ? { ...inbound, config_json: { ...inbound.config_json } } : emptyInbound();
           this.dialogError = '';
           this.serviceView = 'edit';
+          if (inbound) {
+            this.draft = { ...inbound, auto_direct_route: false, config_json: { ...inbound.config_json } };
+            this.$nextTick(() => this.$refs.serviceName.focus());
+            return;
+          }
+          const port = this.randomServicePort();
+          this.draft = { name: 'VLESS-Reality-' + port, protocol: 'vless-reality', listen_port: port,
+            enabled: true, auto_direct_route: true, config_json: {} };
           this.$nextTick(() => this.$refs.serviceName.focus());
+          return this.generateService(true);
+        },
+        randomizeNewService() {
+          if (this.draft.id) return;
+          const port = this.randomServicePort();
+          if (!this.draft.name || /^(VLESS-Reality|HY2|SS2022|Trojan)-\d+$/.test(this.draft.name)) {
+            const labels = { 'vless-reality': 'VLESS-Reality', hy2: 'HY2', ss2022: 'SS2022', trojan: 'Trojan' };
+            this.draft.name = (labels[this.draft.protocol] || this.draft.protocol) + '-' + port;
+          }
+          this.draft.listen_port = port;
+          return this.generateService(true);
         },
         changeProtocol(protocol) {
           this.draft.protocol = protocol;
           this.draft.config_json = {};
           this.dialogError = '';
+          if (!this.draft.id) {
+            if (!this.draft.name || /^(VLESS-Reality|HY2|SS2022|Trojan)-\d+$/.test(this.draft.name)) {
+              const labels = { 'vless-reality': 'VLESS-Reality', hy2: 'HY2', ss2022: 'SS2022', trojan: 'Trojan' };
+              this.draft.name = (labels[protocol] || protocol) + '-' + this.draft.listen_port;
+            }
+            return this.generateService(true);
+          }
         },
-        generateService() {
+        generateService(randomize = false) {
           return this.action(async () => {
             const { protocol, config_json } = this.draft;
             const node = this.serviceNode;
-            let serverName = config_json.server_name || '';
+            let serverName = randomize && protocol === 'vless-reality' ? '' : (config_json.server_name || '');
             if (!serverName && (protocol === 'hy2' || protocol === 'trojan')) {
               const host = node.override_host?.replace(/^\[(.*)\]$/, '$1');
               serverName = (/^[a-z\d.-]+$/i.test(host || '') || /^[a-f\d:.]*:[a-f\d:.]*$/i.test(host || '') ? host : '')
@@ -1122,12 +1161,15 @@
           return this.action(async () => {
             const { id } = this.draft;
             const path = id ? '/api/inbounds/' + id : '/api/nodes/' + this.serviceNode.id + '/inbounds';
-            const saved = await this.request(path, id ? 'PUT' : 'POST', this.servicePayload(this.draft));
+            const payload = this.servicePayload(this.draft);
+            if (!id) payload.auto_direct_route = !!this.draft.auto_direct_route;
+            const saved = await this.request(path, id ? 'PUT' : 'POST', payload);
             if (this.mode === 'services') {
               this.updateServices(saved);
               this.servicesLoaded = true;
               this.backToServices();
             }
+            this.routesLoaded = false;
             await this.refresh(true);
           }, '无法保存入站服务。');
         },

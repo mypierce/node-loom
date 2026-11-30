@@ -22,6 +22,27 @@ import (
 
 const defaultSSMethod = "2022-blake3-aes-128-gcm"
 
+var realitySNIs = []string{
+	"www.microsoft.com",
+	"www.apple.com",
+	"itunes.apple.com",
+	"swdist.apple.com",
+	"updates.cdn-apple.com",
+	"www.icloud.com",
+	"aws.amazon.com",
+	"dl.google.com",
+	"www.cloudflare.com",
+	"cdn.jsdelivr.net",
+}
+
+func randomRealitySNI() string {
+	index, err := rand.Int(rand.Reader, big.NewInt(int64(len(realitySNIs))))
+	if err != nil {
+		return realitySNIs[0]
+	}
+	return realitySNIs[index.Int64()]
+}
+
 type Parameters struct {
 	UUID            string `json:"uuid,omitempty"`
 	Flow            string `json:"flow,omitempty"`
@@ -42,7 +63,7 @@ func Generate(protocol, serverName string) (Parameters, error) {
 	switch protocol {
 	case db.VLESSReality:
 		if serverName == "" {
-			serverName = "www.microsoft.com"
+			serverName = randomRealitySNI()
 		}
 		if !validHost(serverName) {
 			return Parameters{}, errServerName
