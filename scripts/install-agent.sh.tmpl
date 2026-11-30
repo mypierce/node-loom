@@ -94,15 +94,11 @@ main() {
         *) printf 'Unsupported architecture: %s\n' "$(uname -m)" >&2; return 1 ;;
     esac
 
-    if ! command -v sing-box >/dev/null; then
-        printf '%s\n' 'sing-box is missing. Install it in /usr/local/bin before enabling proxy inbounds.' >&2
-    fi
-    if ! command -v realm >/dev/null; then
-        printf '%s\n' 'realm is missing. Install it in /usr/local/bin before enabling Realm routes.' >&2
-    fi
-
     work_dir=$(mktemp -d)
     trap 'rm -rf -- "$work_dir"' EXIT
+
+    ensure_singbox "$arch" "$work_dir"
+    ensure_realm "$arch" "$work_dir"
 
     if curl --proto '=http,https' --proto-redir '=http,https' -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
         install -d -m 0755 /usr/local/bin
@@ -264,6 +260,91 @@ cleanup_legacy_service() {
         fi
         rm -f -- "${root}/run/pulserelay-agent.pid"
     fi
+}
+
+github_latest_tag() {
+    local repo=$1 fallback=$2 effective='' tag=''
+    local base_url=${NODELOOM_GITHUB_BASE:-https://github.com}
+    effective=$(curl --proto '=http,https' --proto-redir '=http,https' -fsSLI -o /dev/null -w '%{url_effective}' --max-time 10 "${base_url}/${repo}/releases/latest" 2>/dev/null || true)
+    tag=${effective##*/}
+    if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][a-zA-Z0-9.]+)?$ ]]; then
+        printf '%s' "$tag"
+        return 0
+    fi
+    printf '%s' "$fallback"
+}
+
+install_binary_atomic() {
+    local src=$1 dest=$2
+    install -d -m 0755 "$(dirname "$dest")"
+    install -m 0755 "$src" "${dest}.new"
+    mv -f "${dest}.new" "$dest"
+}
+
+ensure_singbox() {
+    local arch=$1 work_dir=$2
+    local bin_dir=${NODELOOM_BIN_DIR:-/usr/local/bin}
+    local base_url=${NODELOOM_GITHUB_BASE:-https://github.com}
+    if command -v sing-box >/dev/null || [[ -x "${bin_dir}/sing-box" ]]; then
+        return 0
+    fi
+    local tag ver archive extract_dir extracted
+    tag=$(github_latest_tag 'SagerNet/sing-box' 'v1.14.6')
+    ver=${tag#v}
+    archive="${work_dir}/sing-box.tar.gz"
+    extract_dir="${work_dir}/sing-box-extract"
+    printf 'Installing sing-box %s...\n' "$tag"
+    if curl --proto '=http,https' --proto-redir '=http,https' -fsSL --max-time 60 \
+        "${base_url}/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-linux-${arch}.tar.gz" -o "$archive"; then
+        mkdir -p "$extract_dir"
+        if tar -xzf "$archive" -C "$extract_dir" 2>/dev/null; then
+            extracted="${extract_dir}/sing-box-${ver}-linux-${arch}/sing-box"
+            if [[ ! -f "$extracted" ]]; then
+                extracted=$(find "$extract_dir" -type f -name sing-box | head -n1 || true)
+            fi
+            if [[ -n "$extracted" && -f "$extracted" ]]; then
+                install_binary_atomic "$extracted" "${bin_dir}/sing-box"
+                printf 'Installed sing-box %s to %s/sing-box.\n' "$tag" "$bin_dir"
+                return 0
+            fi
+        fi
+    fi
+    printf '%s\n' 'sing-box auto-install failed. Install it in /usr/local/bin before enabling proxy inbounds.' >&2
+}
+
+ensure_realm() {
+    local arch=$1 work_dir=$2
+    local bin_dir=${NODELOOM_BIN_DIR:-/usr/local/bin}
+    local base_url=${NODELOOM_GITHUB_BASE:-https://github.com}
+    if command -v realm >/dev/null || [[ -x "${bin_dir}/realm" ]]; then
+        return 0
+    fi
+    local realm_arch tag archive extract_dir extracted
+    case "$arch" in
+        amd64) realm_arch=x86_64 ;;
+        arm64) realm_arch=aarch64 ;;
+        *) return 0 ;;
+    esac
+    tag=$(github_latest_tag 'zhboner/realm' 'v2.9.6')
+    archive="${work_dir}/realm.tar.gz"
+    extract_dir="${work_dir}/realm-extract"
+    printf 'Installing realm %s...\n' "$tag"
+    if curl --proto '=http,https' --proto-redir '=http,https' -fsSL --max-time 60 \
+        "${base_url}/zhboner/realm/releases/download/${tag}/realm-${realm_arch}-unknown-linux-musl.tar.gz" -o "$archive"; then
+        mkdir -p "$extract_dir"
+        if tar -xzf "$archive" -C "$extract_dir" 2>/dev/null; then
+            extracted="${extract_dir}/realm"
+            if [[ ! -f "$extracted" ]]; then
+                extracted=$(find "$extract_dir" -type f -name realm | head -n1 || true)
+            fi
+            if [[ -n "$extracted" && -f "$extracted" ]]; then
+                install_binary_atomic "$extracted" "${bin_dir}/realm"
+                printf 'Installed realm %s to %s/realm.\n' "$tag" "$bin_dir"
+                return 0
+            fi
+        fi
+    fi
+    printf '%s\n' 'realm auto-install failed. Install it in /usr/local/bin before enabling Realm routes.' >&2
 }
 
 main "$@"

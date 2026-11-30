@@ -1,9 +1,12 @@
 package api
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -346,5 +349,68 @@ func TestInstallerServiceManagers(t *testing.T) {
 		}
 		logBytes, _ := os.ReadFile(logFile)
 		t.Fatalf("background daemon did not start fake agent; log=%q", string(logBytes))
+	})
+
+	t.Run("runtime-binaries", func(t *testing.T) {
+		if _, err := exec.LookPath("curl"); err != nil {
+			t.Skip("curl unavailable")
+		}
+		if _, err := exec.LookPath("tar"); err != nil {
+			t.Skip("tar unavailable")
+		}
+		makeTarGz := func(name, content string) []byte {
+			var buf bytes.Buffer
+			gz := gzip.NewWriter(&buf)
+			tw := tar.NewWriter(gz)
+			_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content))})
+			_, _ = tw.Write([]byte(content))
+			_ = tw.Close()
+			_ = gz.Close()
+			return buf.Bytes()
+		}
+		sbArchive := makeTarGz("sing-box-1.99.0-linux-amd64/sing-box", "#!/bin/sh\necho sing-box-ok\n")
+		realmArchive := makeTarGz("realm", "#!/bin/sh\necho realm-ok\n")
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/SagerNet/sing-box/releases/latest":
+				http.Redirect(w, r, "http://"+r.Host+"/SagerNet/sing-box/releases/tag/v1.99.0", http.StatusFound)
+			case "/SagerNet/sing-box/releases/tag/v1.99.0":
+				w.WriteHeader(http.StatusOK)
+			case "/SagerNet/sing-box/releases/download/v1.99.0/sing-box-1.99.0-linux-amd64.tar.gz":
+				w.Write(sbArchive)
+			case "/zhboner/realm/releases/latest":
+				http.Redirect(w, r, "http://"+r.Host+"/zhboner/realm/releases/tag/v2.99.0", http.StatusFound)
+			case "/zhboner/realm/releases/tag/v2.99.0":
+				w.WriteHeader(http.StatusOK)
+			case "/zhboner/realm/releases/download/v2.99.0/realm-x86_64-unknown-linux-musl.tar.gz":
+				w.Write(realmArchive)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		root := t.TempDir()
+		workDir := filepath.Join(root, "work")
+		binDir := filepath.Join(root, "usr/local/bin")
+		if err := os.MkdirAll(workDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), bash, "-c", installServiceScript+"\nensure_singbox amd64 \"$TEST_WORK_DIR\"\nensure_realm amd64 \"$TEST_WORK_DIR\"")
+		cmd.Env = []string{
+			"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+			"NODELOOM_BIN_DIR=" + binDir,
+			"NODELOOM_GITHUB_BASE=" + server.URL,
+			"TEST_WORK_DIR=" + workDir,
+		}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("ensure_singbox/ensure_realm failed: %v: %s", err, output)
+		}
+		for _, bin := range []string{"sing-box", "realm"} {
+			data, err := os.ReadFile(filepath.Join(binDir, bin))
+			if err != nil || !strings.Contains(string(data), bin+"-ok") {
+				t.Fatalf("expected installed %s binary, got %q, err=%v", bin, data, err)
+			}
+		}
 	})
 }
