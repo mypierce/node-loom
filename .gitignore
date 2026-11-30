@@ -1,1 +1,5 @@
 /dist/
+*.db
+*.db-*
+.env
+.gocache/

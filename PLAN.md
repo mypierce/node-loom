@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS settings (
        "hostname": "kr-seoul",
        "os": "linux",
        "arch": "arm64",
-       "ipv4": "193.122.x.x",
+       "ipv4": "203.0.113.10",
        "ipv6": "2603:...",
        "singbox_version": "1.10.x",
        "realm_version": "2.7.0"
