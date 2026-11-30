@@ -15,7 +15,7 @@ const (
 func (s *server) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, Secure: s.secureCookie || r.TLS != nil, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: s.secureCookie || requestScheme(r) == "https", SameSite: http.SameSiteStrictMode,
 	})
 }
 
@@ -30,6 +30,10 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
+	s.startSession(w, r)
+}
+
+func (s *server) startSession(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	token := db.NewToken()
 	old, _ := r.Cookie(sessionCookie)
@@ -62,23 +66,27 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) requireLogin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(sessionCookie)
-		if err != nil {
-			writeError(w, http.StatusUnauthorized, "login required")
-			return
-		}
-		s.sessionsMu.Lock()
-		expires, ok := s.sessions[cookie.Value]
-		valid := ok && time.Now().Before(expires)
-		if ok && !valid {
-			delete(s.sessions, cookie.Value)
-		}
-		s.sessionsMu.Unlock()
-		if !valid {
+		if s.sessionToken(r) == "" {
 			writeError(w, http.StatusUnauthorized, "login required")
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		next(w, r)
 	}
+}
+
+func (s *server) sessionToken(r *http.Request) string {
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return ""
+	}
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	if expires, ok := s.sessions[cookie.Value]; ok {
+		if time.Now().Before(expires) {
+			return cookie.Value
+		}
+		delete(s.sessions, cookie.Value)
+	}
+	return ""
 }

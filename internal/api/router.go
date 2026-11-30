@@ -19,18 +19,22 @@ import (
 )
 
 type server struct {
-	ctx            context.Context
-	store          *db.Store
-	hub            *hub.Hub
-	geoIP          *geoip.Resolver
-	passwordHash   string
-	secureCookie   bool
-	sessionsMu     sync.Mutex
-	sessions       map[string]time.Time
-	topologyMu     sync.Mutex      // Serializes mutations and their dependency notifications.
-	geoAttempted   map[string]bool // Guarded by topologyMu.
-	externalHTTP   *http.Client
-	syncingSources map[string]bool // Guarded by topologyMu.
+	ctx                    context.Context
+	store                  *db.Store
+	hub                    *hub.Hub
+	geoIP                  *geoip.Resolver
+	passwordHash           string
+	secureCookie           bool
+	sessionsMu             sync.Mutex
+	sessions               map[string]time.Time
+	passkeyUserID          []byte
+	loginChallenges        passkeyChallenges
+	registrationChallenges passkeyChallenges
+	passkeysMu             sync.Mutex      // Serializes credential validation, counter updates and deletion.
+	topologyMu             sync.Mutex      // Serializes mutations and their dependency notifications.
+	geoAttempted           map[string]bool // Guarded by topologyMu.
+	externalHTTP           *http.Client
+	syncingSources         map[string]bool // Guarded by topologyMu.
 }
 
 func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool) (http.Handler, error) {
@@ -47,10 +51,15 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 	if err != nil {
 		return nil, err
 	}
+	passkeyUser, err := store.Setting(ctx, db.PasskeyUserID)
+	if err != nil {
+		return nil, err
+	}
 	s := &server{
 		ctx: ctx, store: store, hub: agents, geoIP: resolver, passwordHash: setting.Value,
 		secureCookie: secureCookie, sessions: make(map[string]time.Time),
-		geoAttempted: make(map[string]bool), externalHTTP: client, syncingSources: make(map[string]bool),
+		passkeyUserID: []byte(passkeyUser.Value),
+		geoAttempted:  make(map[string]bool), externalHTTP: client, syncingSources: make(map[string]bool),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Index)
@@ -61,6 +70,13 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 	mux.HandleFunc("GET /dl/agent/{arch}", s.downloadAgent)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("GET /api/auth/status", s.authStatus)
+	mux.HandleFunc("POST /api/login/passkey/begin", s.beginPasskeyLogin)
+	mux.HandleFunc("POST /api/login/passkey/finish", s.finishPasskeyLogin)
+	mux.HandleFunc("GET /api/passkeys", s.requireLogin(s.listPasskeys))
+	mux.HandleFunc("POST /api/passkeys/register/begin", s.requireLogin(s.beginPasskeyRegistration))
+	mux.HandleFunc("POST /api/passkeys/register/finish", s.requireLogin(s.finishPasskeyRegistration))
+	mux.HandleFunc("DELETE /api/passkeys/{id}", s.requireLogin(s.deletePasskey))
 	mux.HandleFunc("GET /api/nodes", s.requireLogin(s.listNodes))
 	mux.HandleFunc("POST /api/nodes", s.requireLogin(s.createNode))
 	mux.HandleFunc("GET /api/nodes/{id}", s.requireLogin(s.getNode))

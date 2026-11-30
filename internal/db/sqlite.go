@@ -49,6 +49,15 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    credential_id BLOB NOT NULL UNIQUE,
+    credential_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL DEFAULT 0
+);
 `
 
 const (
@@ -56,6 +65,7 @@ const (
 	SubToken          = "sub_token"
 	EnrollToken       = "enroll_token"
 	PanelExternalURL  = "panel_external_url"
+	PasskeyUserID     = "passkey_user_id"
 )
 
 type Store struct {
@@ -132,8 +142,8 @@ func (s *Store) initialize(ctx context.Context) error {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?), (?, ?), (?, '')
-		ON CONFLICT(key) DO NOTHING`, SubToken, NewToken(), EnrollToken, NewToken(), PanelExternalURL)
+	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?), (?, ?), (?, ''), (?, ?)
+		ON CONFLICT(key) DO NOTHING`, SubToken, NewToken(), EnrollToken, NewToken(), PanelExternalURL, PasskeyUserID, NewToken())
 	if err != nil {
 		return err
 	}

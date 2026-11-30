@@ -68,7 +68,8 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <span class="mono font-semibold tracking-tight">PulseRelay</span>
       </div>
-      <div x-cloak>
+      <div x-cloak class="flex flex-wrap justify-end gap-2">
+        <button class="button" type="button" x-show="auth" :disabled="busy" @click="openPasskeys">Passkey 管理</button>
         <button class="button" type="button" x-show="auth" :disabled="busy" @click="logout">退出登录</button>
         <button class="button" type="button" x-show="ready && !auth" @click="show('login')">登录</button>
       </div>
@@ -375,7 +376,7 @@
   </main>
 
   <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit', 'external-import'].includes(mode) && 'services-dialog'"
-          @cancel.prevent="close" @close="mode = ''; password = ''; setup = null; clearServices(); clearRouteDraft(); clearExternalDraft()">
+          @cancel.prevent="close" @close="mode = ''; password = ''; passkeyName = ''; setup = null; clearServices(); clearRouteDraft(); clearExternalDraft()">
     <div class="flex items-center justify-between gap-3">
       <h2 id="dialog-title" class="text-xl font-semibold" x-text="dialogTitle"></h2>
       <button class="button" type="button" :disabled="busy" @click="close">关闭</button>
@@ -387,7 +388,35 @@
         <input x-ref="password" x-model="password" class="field" type="password" autocomplete="current-password" required>
       </label>
       <button class="button primary mt-4" type="submit" :disabled="busy" x-text="busy ? '正在登录…' : '登录'"></button>
+      <button class="button mt-4" type="button" x-show="passkeyCount > 0 && !passkeyUnavailable"
+              :disabled="busy" @click="loginWithPasskey">使用 Passkey 一键登录</button>
+      <p x-show="passkeyCount > 0 && passkeyUnavailable" class="muted mt-3 text-sm" x-text="passkeyUnavailable"></p>
     </form>
+
+    <section x-show="mode === 'passkeys'" class="mt-5 space-y-4">
+      <p x-show="passkeyUnavailable" class="muted text-sm" x-text="passkeyUnavailable"></p>
+      <form x-show="!passkeyUnavailable" @submit.prevent="registerPasskey">
+        <label class="block">设备别名
+          <input x-ref="passkeyName" x-model.trim="passkeyName" class="field" maxlength="120"
+                 placeholder="例如 MacBook 或 USB 安全密钥" :disabled="busy" required>
+        </label>
+        <button class="button primary mt-3" type="submit" :disabled="busy || !passkeyName">添加 Passkey</button>
+        <p class="muted mt-2 text-sm">可使用 Touch ID、Face ID 或硬件安全密钥。</p>
+      </form>
+      <p x-show="passkeys && !passkeys.length" class="muted text-sm">还没有绑定 Passkey。</p>
+      <ul class="space-y-3">
+        <template x-for="passkey in passkeys || []" :key="passkey.id">
+          <li class="flex flex-wrap items-center justify-between gap-2">
+            <div class="wrap">
+              <div class="font-semibold" x-text="passkey.name"></div>
+              <div class="muted text-sm">绑定于 <span x-text="dateTime(passkey.created_at * 1000)"></span></div>
+              <div class="muted text-sm">最后使用 <span x-text="passkey.last_used_at ? dateTime(passkey.last_used_at * 1000) : '尚未使用'"></span></div>
+            </div>
+            <button class="button" type="button" :disabled="busy" @click="removePasskey(passkey)">解绑</button>
+          </li>
+        </template>
+      </ul>
+    </section>
 
     <form x-show="mode === 'edit'" @submit.prevent="save" class="mt-5 space-y-3">
       <label class="block">主机名称
@@ -680,6 +709,54 @@
 
     const emptyExternalSource = () => ({ name: '', url: '', format: 'auto', auto_sync_hours: 0 });
 
+    function fromBase64url(value) {
+      const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+      const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
+      return Uint8Array.from(binary, character => character.charCodeAt(0)).buffer;
+    }
+
+    function toBase64url(buffer) {
+      let binary = '';
+      for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+      return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function passkeyOptions(options) {
+      const publicKey = { ...options.publicKey, challenge: fromBase64url(options.publicKey.challenge) };
+      if (publicKey.user) publicKey.user = { ...publicKey.user, id: fromBase64url(publicKey.user.id) };
+      for (const key of ['allowCredentials', 'excludeCredentials']) {
+        if (publicKey[key]) {
+          publicKey[key] = publicKey[key].map(item => ({ ...item, id: fromBase64url(item.id) }));
+        }
+      }
+      return { publicKey };
+    }
+
+    function passkeyResponse(credential) {
+      const response = credential.response;
+      const encoded = { clientDataJSON: toBase64url(response.clientDataJSON) };
+      for (const key of ['attestationObject', 'authenticatorData', 'signature', 'userHandle']) {
+        if (response[key] != null) encoded[key] = toBase64url(response[key]);
+      }
+      if (response.getTransports) encoded.transports = response.getTransports();
+      return {
+        id: credential.id, rawId: toBase64url(credential.rawId), type: credential.type,
+        authenticatorAttachment: credential.authenticatorAttachment,
+        clientExtensionResults: credential.getClientExtensionResults(), response: encoded,
+      };
+    }
+
+    function passkeyError(error) {
+      return {
+        AbortError: 'Passkey 操作已中断，请重试。',
+        TimeoutError: 'Passkey 请求超时，请重试。',
+        NotAllowedError: 'Passkey 操作已取消、超时，或此设备上没有可用的 Passkey。',
+        InvalidStateError: '此 Passkey 可能已绑定，请查看设备列表。',
+        NotSupportedError: '当前浏览器或安全密钥不支持所需的 Passkey 功能。',
+        SecurityError: '浏览器拒绝了当前地址的 Passkey 请求，请检查面板访问地址。',
+      }[error.name] || 'Passkey 操作失败，请重试。';
+    }
+
     document.addEventListener('alpine:init', () => {
       Alpine.data('dashboard', () => ({
         nodes: [], ready: false, auth: false, busy: false, mode: '', password: '',
@@ -695,6 +772,7 @@
         viewTitles: { nodes: '探针总览', routes: '链路编排', external: '外部资源', subscriptions: '订阅中心' },
         settings: null, panelURLDraft: '', settingsStatus: '', subscriptionStatus: '', publishedRoutes: null,
         enrollRole: 'both',
+        passkeyCount: 0, passkeyName: '', passkeys: null,
 
         init() {
           this.refresh();
@@ -707,7 +785,7 @@
             remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路',
             'route-remove': '删除链路', 'external-import': '批量导入单节点', 'external-source': '添加订阅源',
             'external-remove': this.externalDeleteKind === 'source' ? '删除订阅源' : '删除外部节点', 'rotate-sub-token': '重置订阅密钥',
-            enroll: '一键接入新主机', 'rotate-enroll-token': '重置接入密钥' }[this.mode] || '';
+            enroll: '一键接入新主机', 'rotate-enroll-token': '重置接入密钥', passkeys: 'Passkey 管理' }[this.mode] || '';
         },
         get panelOrigin() { return this.settings?.panel_external_url || location.origin; },
         installCommand(params) {
@@ -786,6 +864,8 @@
           this.refreshing = false;
           this.ready = true;
           this.auth = false;
+          this.passkeys = null;
+          this.passkeyName = '';
           this.nodes = [];
           this.routes = [];
           this.routesLoaded = false;
@@ -807,6 +887,7 @@
           this.dialogError = '';
           this.mode = mode;
           if (!this.$refs.dialog.open) this.$refs.dialog.showModal();
+          if (mode === 'login') this.loadPasskeyCount();
           this.$nextTick(() => {
             if (this.mode === 'login') this.$refs.password.focus();
             if (this.mode === 'edit') this.$refs.name.focus();
@@ -814,6 +895,7 @@
             if (this.mode === 'route-edit') this.$refs.routeName.focus();
             if (this.mode === 'external-import') this.$refs.externalLinks.focus();
             if (this.mode === 'external-source') this.$refs.externalSourceName.focus();
+            if (this.mode === 'passkeys' && !this.passkeyUnavailable) this.$refs.passkeyName.focus();
           });
         },
         close() {
@@ -827,8 +909,11 @@
             await callback();
           } catch (error) {
             if (error.status === 401 && this.mode !== 'login') this.requireLogin();
-            else if (this.$refs.dialog.open) this.dialogError = error.status ? this.errorText(error) : fallback;
-            else this.pageError = error.status ? this.errorText(error) : fallback;
+            else {
+              const message = error.status ? this.errorText(error) : (typeof fallback === 'function' ? fallback(error) : fallback);
+              if (this.$refs.dialog.open) this.dialogError = message;
+              else this.pageError = message;
+            }
           } finally {
             this.busy = false;
           }
@@ -836,11 +921,73 @@
         login() {
           return this.action(async () => {
             await this.request('/api/login', 'POST', { password: this.password });
-            this.password = '';
-            this.$refs.dialog.close();
-            this.auth = true;
-            await this.refresh(true);
+            await this.loggedIn();
           }, '登录失败，请重试。');
+        },
+        async loggedIn() {
+          this.password = '';
+          this.$refs.dialog.close();
+          this.auth = true;
+          await this.refresh(true);
+        },
+        get passkeyUnavailable() {
+          if (location.hostname === '127.0.0.1') {
+            return '请将地址中的 127.0.0.1 改为 localhost，保留原端口后再使用 Passkey。';
+          }
+          if (!window.isSecureContext || (location.protocol !== 'https:' && location.hostname !== 'localhost')) {
+            return 'Passkey 需通过 HTTPS 域名或 localhost 访问方可使用。';
+          }
+          if (!window.PublicKeyCredential || !navigator.credentials?.get || !navigator.credentials?.create) {
+            return '当前浏览器不支持 Passkey，可使用管理员密码登录。';
+          }
+          return '';
+        },
+        async loadPasskeyCount() {
+          const generation = this.generation;
+          try {
+            const status = await this.request('/api/auth/status');
+            if (generation === this.generation && this.mode === 'login') this.passkeyCount = status.passkey_count;
+          } catch {
+            // The password form remains usable when the status request fails.
+          }
+        },
+        loginWithPasskey() {
+          if (this.passkeyUnavailable || !this.passkeyCount) return;
+          return this.action(async () => {
+            const { challenge_id, options } = await this.request('/api/login/passkey/begin', 'POST');
+            const credential = await navigator.credentials.get(passkeyOptions(options));
+            if (!credential) throw new DOMException('', 'NotAllowedError');
+            await this.request('/api/login/passkey/finish', 'POST', { challenge_id, credential: passkeyResponse(credential) });
+            await this.loggedIn();
+          }, passkeyError);
+        },
+        openPasskeys() {
+          return this.action(async () => {
+            this.passkeys = null;
+            this.show('passkeys');
+            this.passkeys = await this.request('/api/passkeys');
+            this.passkeyCount = this.passkeys.length;
+          }, '无法读取已绑定的 Passkey，请重试。');
+        },
+        registerPasskey() {
+          if (this.passkeyUnavailable || !this.passkeyName) return;
+          return this.action(async () => {
+            const { challenge_id, options } = await this.request('/api/passkeys/register/begin', 'POST', { name: this.passkeyName });
+            const credential = await navigator.credentials.create(passkeyOptions(options));
+            if (!credential) throw new DOMException('', 'NotAllowedError');
+            const passkey = await this.request('/api/passkeys/register/finish', 'POST', { challenge_id, credential: passkeyResponse(credential) });
+            this.passkeyName = '';
+            this.passkeys = this.passkeys ? [...this.passkeys, passkey] : await this.request('/api/passkeys');
+            this.passkeyCount = this.passkeys.length;
+          }, passkeyError);
+        },
+        removePasskey(passkey) {
+          if (this.busy || !window.confirm('解绑「' + passkey.name + '」？')) return;
+          return this.action(async () => {
+            await this.request('/api/passkeys/' + encodeURIComponent(passkey.id), 'DELETE');
+            this.passkeys = this.passkeys.filter(item => item.id !== passkey.id);
+            this.passkeyCount = this.passkeys.length;
+          }, '无法解绑 Passkey，请重试。');
         },
         logout() {
           return this.action(async () => {
@@ -1286,6 +1433,15 @@
         errorText(error) {
           const messages = {
             'invalid password': '密码不正确。',
+            'invalid or expired passkey challenge': 'Passkey 验证已过期或已使用，请重新操作。',
+            'passkey requires the panel HTTPS origin or localhost': '请使用面板配置的 HTTPS 地址或 localhost 访问。',
+            'use localhost instead of 127.0.0.1 for passkeys': '请将地址中的 127.0.0.1 改为 localhost 后重试。',
+            'passkey origin changed during authentication': 'Passkey 验证期间访问地址发生变化，请在同一地址重新操作。',
+            'passkey name must be between 1 and 120 characters': '请输入 1 至 120 个字符的设备别名。',
+            'invalid passkey registration': 'Passkey 注册验证失败，请重新添加。',
+            'invalid passkey assertion': 'Passkey 登录验证失败，请重试或使用管理员密码登录。',
+            'passkey already registered': '此 Passkey 已绑定。',
+            'passkey request failed': '服务器无法完成 Passkey 验证，请重试。',
             'not found': '资源已删除或不存在。',
             'node name is required': '请输入主机名称。',
             'role must be line, landing, or both': '请选择有效角色。',
