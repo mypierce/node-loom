@@ -95,7 +95,9 @@ func Open(path string) (*Store, error) {
 	}
 	conn.SetMaxOpenConns(1)
 	store := &Store{conn}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Initialization also checks legacy password hashes and may rehash the
+	// password. Leave room for that CPU work on constrained hosts.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := store.initialize(ctx); err != nil {
 		conn.Close()
@@ -134,13 +136,13 @@ func (s *Store) initialize(ctx context.Context) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if hash == "" {
+	if hash == "" || VerifyPassword(hash, "admin") || VerifyPassword(hash, "change_me_please") {
 		password := os.Getenv("NODELOOM_ADMIN_PASS")
 		if password == "" {
 			password = os.Getenv("PULSERELAY_ADMIN_PASS")
 		}
-		if password == "" {
-			password = "admin"
+		if value := strings.TrimSpace(password); len([]rune(value)) < 12 || strings.EqualFold(value, "change_me_please") {
+			return errors.New("set NODELOOM_ADMIN_PASS to initialize or replace the default administrator password (at least 12 characters, no default or placeholder)")
 		}
 		hash, err = hashPassword(password)
 		if err != nil {

@@ -27,10 +27,13 @@ const (
 	maxBackoff     = 30 * time.Second
 )
 
-func Run(ctx context.Context, server, token, name string, options SupervisorOptions) error {
+func Run(ctx context.Context, server, token, name string, allowInsecure bool, options SupervisorOptions) error {
 	endpoint, panel, err := agentEndpoint(server)
 	if err != nil {
 		return err
+	}
+	if !allowInsecure && !strings.HasPrefix(endpoint, "wss://") {
+		return errors.New("--server must use HTTPS or WSS (use --allow-insecure only on a trusted local network)")
 	}
 	if strings.TrimSpace(token) == "" {
 		return errors.New("--token is required")
@@ -80,7 +83,7 @@ func agentEndpoint(server string) (string, string, error) {
 		return "", "", errors.New("--server is required")
 	}
 	if !strings.Contains(server, "://") {
-		server = "ws://" + server
+		server = "wss://" + server
 	}
 	endpoint, err := url.Parse(server)
 	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil ||
@@ -128,8 +131,9 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	registration := proto.Register{
 		Hostname: name, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		IPv4: ipv4, IPv6: ipv6, LocalIPv4: localIPv4Address(),
-		AgentVersion: version.Current(),
-		AgentSHA256:  currentExecutableSHA256(),
+		AgentVersion:  version.Current(),
+		AgentSHA256:   currentExecutableSHA256(),
+		SecureUpdates: strings.HasPrefix(endpoint, "wss://"),
 	}
 	if err := writeMessage(conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: registration}); err != nil {
 		return false, err

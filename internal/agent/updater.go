@@ -42,22 +42,17 @@ func currentExecutableSHA256() string {
 }
 
 func agentDownloadURL(wsEndpoint, downloadPath string) (string, error) {
-	if !strings.HasPrefix(downloadPath, "/") {
+	if downloadPath != "/dl/agent/amd64" && downloadPath != "/dl/agent/arm64" {
 		return "", fmt.Errorf("invalid update path %q", downloadPath)
 	}
 	u, err := url.Parse(wsEndpoint)
 	if err != nil {
 		return "", fmt.Errorf("parse server endpoint: %w", err)
 	}
-	switch u.Scheme {
-	case "ws":
-		u.Scheme = "http"
-	case "wss":
-		u.Scheme = "https"
-	case "http", "https":
-	default:
-		return "", fmt.Errorf("unsupported endpoint scheme %q", u.Scheme)
+	if u.Scheme != "wss" || u.Hostname() == "" || u.User != nil {
+		return "", errors.New("self-updates require an authenticated WSS connection")
 	}
+	u.Scheme = "https"
 	u.Path = downloadPath
 	u.RawPath = ""
 	u.RawQuery = ""
@@ -65,10 +60,10 @@ func agentDownloadURL(wsEndpoint, downloadPath string) (string, error) {
 	return u.String(), nil
 }
 
-func downloadAndReplaceAgent(ctx context.Context, wsEndpoint string, update proto.UpdateAgent, targetPath string) (string, error) {
+func downloadAndReplaceAgent(ctx context.Context, wsEndpoint string, update proto.UpdateAgent, targetPath string, transport http.RoundTripper) (string, error) {
 	expectedSHA := strings.ToLower(strings.TrimSpace(update.SHA256))
-	if expectedSHA == "" {
-		return "", errors.New("update_agent requires sha256")
+	if digest, err := hex.DecodeString(expectedSHA); err != nil || len(digest) != sha256.Size {
+		return "", errors.New("update_agent requires a valid sha256")
 	}
 	downloadURL, err := agentDownloadURL(wsEndpoint, update.Path)
 	if err != nil {
@@ -89,7 +84,13 @@ func downloadAndReplaceAgent(ctx context.Context, wsEndpoint string, update prot
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := &http.Client{
+		Timeout:   2 * time.Minute,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download agent binary: %w", err)
@@ -143,7 +144,7 @@ func applyAgentUpdate(ctx context.Context, wsEndpoint string, update proto.Updat
 	if runtime.GOOS != "linux" {
 		return nil
 	}
-	exePath, err := downloadAndReplaceAgent(ctx, wsEndpoint, update, "")
+	exePath, err := downloadAndReplaceAgent(ctx, wsEndpoint, update, "", nil)
 	if err != nil {
 		return err
 	}

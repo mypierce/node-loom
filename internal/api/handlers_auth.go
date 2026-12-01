@@ -1,7 +1,11 @@
 package api
 
 import (
+	"net"
 	"net/http"
+	"net/netip"
+	"strconv"
+	"sync"
 	"time"
 
 	"pulse-relay/internal/db"
@@ -10,7 +14,49 @@ import (
 const (
 	sessionCookie   = "nodeloom_session"
 	sessionDuration = 24 * time.Hour
+	loginWindow     = time.Minute
+	loginPeerLimit  = 5
+	loginTotalLimit = 60
+	loginConcurrent = 4
 )
+
+type passwordAttempts struct {
+	mu       sync.Mutex
+	deadline time.Time
+	peers    map[string]int
+	total    int
+	active   int
+}
+
+func (a *passwordAttempts) begin(remoteAddr string, now time.Time) time.Duration {
+	host, _, _ := net.SplitHostPort(remoteAddr)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.Unmap().String()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !now.Before(a.deadline) {
+		a.deadline = now.Add(loginWindow)
+		a.peers = make(map[string]int)
+		a.total = 0
+	}
+	if a.total >= loginTotalLimit || a.peers[host] >= loginPeerLimit {
+		return a.deadline.Sub(now)
+	}
+	if a.active >= loginConcurrent {
+		return time.Second
+	}
+	a.peers[host]++
+	a.total++
+	a.active++
+	return 0
+}
+
+func (a *passwordAttempts) finish() {
+	a.mu.Lock()
+	a.active--
+	a.mu.Unlock()
+}
 
 func (s *server) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
@@ -26,6 +72,12 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
+	if retry := s.passwordAttempts.begin(r.RemoteAddr, time.Now()); retry > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int((retry+time.Second-1)/time.Second)))
+		writeError(w, http.StatusTooManyRequests, "too many password attempts")
+		return
+	}
+	defer s.passwordAttempts.finish()
 	if input.Password == "" || !db.VerifyPassword(s.passwordHash, input.Password) {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return

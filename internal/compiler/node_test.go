@@ -54,7 +54,8 @@ func TestCompileRelayNode(t *testing.T) {
 				t.Fatal("incorrect Reality client fields or DNS resolver")
 			}
 		case "hysteria2", "trojan":
-			if out.Password != p.Password || out.TLS == nil || !out.TLS.Insecure || out.TLS.ServerName != p.ServerName {
+			if out.Password != p.Password || out.TLS == nil || out.TLS.Insecure || out.TLS.ServerName != p.ServerName ||
+				!slices.Equal(out.TLS.Certificate, pemLines(p.Certificate)) {
 				t.Fatalf("incorrect self-signed TLS client fields for %s", want)
 			}
 		case "shadowsocks":

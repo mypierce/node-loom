@@ -115,6 +115,7 @@ func TestRegisterAgentBackfillsGeoIP(t *testing.T) {
 }
 
 func TestEnrollNameAfterGeoIPBackfill(t *testing.T) {
+	t.Setenv("NODELOOM_ADMIN_PASS", testPassword)
 	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)

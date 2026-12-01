@@ -3,10 +3,13 @@ package compiler
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -73,12 +76,15 @@ type singboxObfs struct {
 }
 
 type singboxClientTLS struct {
-	Enabled    bool                  `json:"enabled"`
-	ServerName string                `json:"server_name,omitempty"`
-	Insecure   bool                  `json:"insecure,omitempty"`
-	ALPN       []string              `json:"alpn,omitempty"`
-	UTLS       *singboxUTLS          `json:"utls,omitempty"`
-	Reality    *singboxClientReality `json:"reality,omitempty"`
+	Enabled     bool                  `json:"enabled"`
+	ServerName  string                `json:"server_name,omitempty"`
+	Insecure    bool                  `json:"insecure,omitempty"`
+	Certificate []string              `json:"certificate,omitempty"`
+	ALPN        []string              `json:"alpn,omitempty"`
+	UTLS        *singboxUTLS          `json:"utls,omitempty"`
+	Reality     *singboxClientReality `json:"reality,omitempty"`
+
+	certificateFingerprint string
 }
 
 type singboxUTLS struct {
@@ -130,6 +136,7 @@ type singboxTLS struct {
 	Certificate []string        `json:"certificate,omitempty"`
 	Key         []string        `json:"key,omitempty"`
 	Reality     *singboxReality `json:"reality,omitempty"`
+	selfSigned  *x509.Certificate
 }
 
 type singboxReality struct {
@@ -196,7 +203,20 @@ func landingOutbound(tag, host string, inbound db.Inbound) (singboxOutbound, err
 				PublicKey: reality.publicKey}}
 	case db.Hysteria2, db.Trojan:
 		out.Password = server.Users[0].Password
-		out.TLS = &singboxClientTLS{Enabled: true, ServerName: server.TLS.ServerName, Insecure: true}
+		out.TLS = &singboxClientTLS{Enabled: true, ServerName: server.TLS.ServerName}
+		if cert := server.TLS.selfSigned; cert != nil {
+			anchor := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+			out.TLS.Certificate = pemLines(string(anchor))
+			sum := sha256.Sum256(cert.Raw)
+			out.TLS.certificateFingerprint = hex.EncodeToString(sum[:])
+			if out.TLS.ServerName == "" && cert.VerifyHostname(host) != nil {
+				if len(cert.DNSNames) > 0 {
+					out.TLS.ServerName = cert.DNSNames[0]
+				} else if len(cert.IPAddresses) > 0 {
+					out.TLS.ServerName = cert.IPAddresses[0].String()
+				}
+			}
+		}
 	case db.Shadowsocks:
 		out.Method, out.Password = server.Method, server.Password
 	}
@@ -309,8 +329,21 @@ func protocolOptions(protocol string, raw json.RawMessage) (singboxInbound, erro
 		if p.ServerName != "" && !validHost(p.ServerName) {
 			return singboxInbound{}, errServerName
 		}
-		if _, err := tls.X509KeyPair([]byte(p.Certificate), []byte(p.Key)); err != nil {
+		pair, err := tls.X509KeyPair([]byte(p.Certificate), []byte(p.Key))
+		if err != nil {
 			return singboxInbound{}, parameterError("certificate and key must be a matching PEM pair")
+		}
+		var selfSigned *x509.Certificate
+		leaf := pair.Leaf
+		if leaf == nil {
+			leaf, err = x509.ParseCertificate(pair.Certificate[0])
+			if err != nil {
+				return singboxInbound{}, parameterError("invalid TLS certificate")
+			}
+		}
+		if bytes.Equal(leaf.RawSubject, leaf.RawIssuer) &&
+			leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil {
+			selfSigned = leaf
 		}
 		inboundType := "trojan"
 		if protocol == db.Hysteria2 {
@@ -318,7 +351,7 @@ func protocolOptions(protocol string, raw json.RawMessage) (singboxInbound, erro
 		}
 		return singboxInbound{Type: inboundType, Users: []singboxUser{{Password: p.Password}},
 			TLS: &singboxTLS{Enabled: true, ServerName: p.ServerName,
-				Certificate: pemLines(p.Certificate), Key: pemLines(p.Key)}}, nil
+				Certificate: pemLines(p.Certificate), Key: pemLines(p.Key), selfSigned: selfSigned}}, nil
 	case db.Shadowsocks:
 		keyLength := ssKeyLength(p.Method)
 		if keyLength == 0 {

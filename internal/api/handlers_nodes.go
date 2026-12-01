@@ -17,6 +17,7 @@ type nodeMetrics struct {
 	db.Node
 	hub.Snapshot
 	AgentUpdateAvailable bool `json:"agent_update_available,omitempty"`
+	AgentUpdateAutomatic bool `json:"agent_update_automatic,omitempty"`
 }
 
 func (s *server) listNodes(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +123,8 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 				updateAvailable = true
 			}
 		}
-		result = append(result, nodeMetrics{Node: node, Snapshot: snapshot, AgentUpdateAvailable: updateAvailable})
+		result = append(result, nodeMetrics{Node: node, Snapshot: snapshot, AgentUpdateAvailable: updateAvailable,
+			AgentUpdateAutomatic: updateAvailable && snapshot.Agent.SecureUpdates})
 	}
 	writeJSON(w, http.StatusOK, result)
 }

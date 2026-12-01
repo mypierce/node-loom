@@ -7,10 +7,17 @@ import (
 	"testing"
 )
 
+const testAdminPassword = "test administrator password"
+
+func openTestStore(t *testing.T, path string) (*Store, error) {
+	t.Helper()
+	t.Setenv("NODELOOM_ADMIN_PASS", testAdminPassword)
+	return Open(path)
+}
+
 func TestNodeCRUDAndSchema(t *testing.T) {
-	t.Setenv("PULSERELAY_ADMIN_PASS", "")
 	ctx := context.Background()
-	store, err := Open(filepath.Join(t.TempDir(), "probe data.db"))
+	store, err := openTestStore(t, filepath.Join(t.TempDir(), "probe data.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,8 +32,8 @@ func TestNodeCRUDAndSchema(t *testing.T) {
 		t.Fatalf("foreign_keys = %d, err = %v", foreignKeys, err)
 	}
 	hash, err := store.Setting(ctx, AdminPasswordHash)
-	if err != nil || hash.Value == "admin" || !VerifyPassword(hash.Value, "admin") {
-		t.Fatalf("default password verification failed: %v", err)
+	if err != nil || !VerifyPassword(hash.Value, testAdminPassword) || VerifyPassword(hash.Value, "admin") {
+		t.Fatalf("configured password verification failed: %v", err)
 	}
 	sub, err := store.Setting(ctx, SubToken)
 	if err != nil || len(sub.Value) < 32 {
@@ -120,6 +127,7 @@ func TestNodeCRUDAndSchema(t *testing.T) {
 }
 
 func TestSettingsAreInitializedOnce(t *testing.T) {
+	t.Setenv("NODELOOM_ADMIN_PASS", "")
 	t.Setenv("PULSERELAY_ADMIN_PASS", "initial password")
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "settings.db")
@@ -149,5 +157,48 @@ func TestSettingsAreInitializedOnce(t *testing.T) {
 	hash, err := store.Setting(ctx, AdminPasswordHash)
 	if err != nil || !VerifyPassword(hash.Value, "initial password") || VerifyPassword(hash.Value, "replacement password") {
 		t.Fatalf("password initialization was not preserved: %v", err)
+	}
+}
+
+func TestAdminPasswordBootstrapAndDefaultMigration(t *testing.T) {
+	t.Setenv("PULSERELAY_ADMIN_PASS", "")
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	for _, password := range []string{"", "admin", "change_me_please"} {
+		t.Setenv("NODELOOM_ADMIN_PASS", password)
+		if store, err := Open(path); err == nil {
+			store.Close()
+			t.Fatalf("opened a fresh database with default or missing password %q", password)
+		}
+	}
+	for _, password := range []string{"admin", "change_me_please"} {
+		store, err := openTestStore(t, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, err := hashPassword(password)
+		if err != nil {
+			store.Close()
+			t.Fatal(err)
+		}
+		err = store.SetSetting(t.Context(), AdminPasswordHash, hash)
+		store.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("NODELOOM_ADMIN_PASS", "")
+		if store, err := Open(path); err == nil {
+			store.Close()
+			t.Fatal("accepted a legacy default without a replacement")
+		}
+		store, err = openTestStore(t, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setting, err := store.Setting(t.Context(), AdminPasswordHash)
+		store.Close()
+		if err != nil || !VerifyPassword(setting.Value, testAdminPassword) || VerifyPassword(setting.Value, password) {
+			t.Fatalf("legacy password migration failed: %v", err)
+		}
 	}
 }

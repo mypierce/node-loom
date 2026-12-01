@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"pulse-relay/internal/proto"
@@ -22,12 +23,8 @@ func TestAgentDownloadURL(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 
-	got, err = agentDownloadURL("ws://127.0.0.1:9420/ws/agent", "/dl/agent/arm64")
-	if err != nil {
-		t.Fatalf("agentDownloadURL ws: %v", err)
-	}
-	if got != "http://127.0.0.1:9420/dl/agent/arm64" {
-		t.Fatalf("got %q", got)
+	if _, err := agentDownloadURL("ws://127.0.0.1:9420/ws/agent", "/dl/agent/arm64"); err == nil {
+		t.Fatal("expected rejection of a cleartext control connection")
 	}
 
 	if _, err := agentDownloadURL("wss://panel.example.com/ws/agent", "relative/path"); err == nil {
@@ -40,7 +37,11 @@ func TestDownloadAndReplaceAgent(t *testing.T) {
 	sum := sha256.Sum256(newPayload)
 	newSHA := hex.EncodeToString(sum[:])
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dl/agent/arm64" {
+			http.Redirect(w, r, "http://"+r.Host+"/dl/agent/amd64", http.StatusFound)
+			return
+		}
 		if r.URL.Path != "/dl/agent/amd64" {
 			http.NotFound(w, r)
 			return
@@ -48,6 +49,8 @@ func TestDownloadAndReplaceAgent(t *testing.T) {
 		_, _ = w.Write(newPayload)
 	}))
 	defer srv.Close()
+	endpoint := "wss" + strings.TrimPrefix(srv.URL, "https") + "/ws/agent"
+	transport := srv.Client().Transport
 
 	dir := t.TempDir()
 	target := filepath.Join(dir, "nodeloom-agent")
@@ -56,11 +59,16 @@ func TestDownloadAndReplaceAgent(t *testing.T) {
 	}
 
 	// Mismatched SHA256 must fail and preserve the existing binary.
-	_, err := downloadAndReplaceAgent(context.Background(), srv.URL+"/ws/agent", proto.UpdateAgent{
+	if _, err := downloadAndReplaceAgent(context.Background(), endpoint, proto.UpdateAgent{
+		Path: "/dl/agent/arm64", SHA256: newSHA,
+	}, target, transport); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Fatalf("update should reject a redirect without following it: %v", err)
+	}
+	_, err := downloadAndReplaceAgent(context.Background(), endpoint, proto.UpdateAgent{
 		Path:    "/dl/agent/amd64",
 		SHA256:  "0000000000000000000000000000000000000000000000000000000000000000",
 		Version: "test-bad",
-	}, target)
+	}, target, transport)
 	if err == nil {
 		t.Fatal("expected sha256 mismatch error")
 	}
@@ -70,11 +78,11 @@ func TestDownloadAndReplaceAgent(t *testing.T) {
 	}
 
 	// Matching SHA256 replaces atomically and sets 0755 permissions.
-	gotPath, err := downloadAndReplaceAgent(context.Background(), srv.URL+"/ws/agent", proto.UpdateAgent{
+	gotPath, err := downloadAndReplaceAgent(context.Background(), endpoint, proto.UpdateAgent{
 		Path:    "/dl/agent/amd64",
 		SHA256:  newSHA,
 		Version: "test-ok",
-	}, target)
+	}, target, transport)
 	if err != nil {
 		t.Fatalf("downloadAndReplaceAgent: %v", err)
 	}

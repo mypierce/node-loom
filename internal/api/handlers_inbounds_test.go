@@ -20,6 +20,53 @@ import (
 	"pulse-relay/internal/proto"
 )
 
+func TestLegacyTrojanInbound(t *testing.T) {
+	panel, store, _ := startTestServer(t)
+	session := loginCookie(t, panel)
+	node, err := store.CreateNode(t.Context(), db.NodeFields{Name: "Landing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := compiler.Generate(db.Trojan, "test.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := db.InboundFields{Name: "Trojan", Protocol: db.Trojan, ListenPort: 2443,
+		ConfigJSON: json.RawMessage(jsonBody(t, config)), Enabled: true}
+	path := "/api/nodes/" + node.ID + "/inbounds"
+	rejected := decodeBody[map[string]string](t, doRequest(t, panel, "POST", path, jsonBody(t, fields), session, 400))
+	if rejected["error"] != db.ErrLegacyTrojan.Error() {
+		t.Fatalf("new Trojan inbound rejection = %q", rejected["error"])
+	}
+
+	const id = "legacy-trojan"
+	_, err = store.ExecContext(t.Context(), `INSERT INTO inbounds
+		(id, node_id, name, protocol, listen_port, config_json, enabled, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, node.ID, fields.Name, fields.Protocol, fields.ListenPort,
+		string(fields.ConfigJSON), fields.Enabled, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := "/api/inbounds/" + id
+	fields.Name = "Existing Trojan"
+	saved := decodeBody[db.Inbound](t, doRequest(t, panel, "PUT", legacyPath, jsonBody(t, fields), session, 200))
+	if saved.Protocol != db.Trojan || !saved.Enabled || saved.Name != fields.Name {
+		t.Fatalf("existing Trojan edit was not saved: %+v", saved)
+	}
+	reality, err := compiler.Generate(db.VLESSReality, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := fields
+	replacement.Protocol = db.VLESSReality
+	replacement.ConfigJSON = json.RawMessage(jsonBody(t, reality))
+	doRequest(t, panel, "PUT", legacyPath, jsonBody(t, replacement), session, 200).Body.Close()
+	rejected = decodeBody[map[string]string](t, doRequest(t, panel, "PUT", legacyPath, jsonBody(t, fields), session, 400))
+	if rejected["error"] != db.ErrLegacyTrojan.Error() {
+		t.Fatalf("conversion to Trojan rejection = %q", rejected["error"])
+	}
+}
+
 func TestInboundAPIAndWebSocketVersions(t *testing.T) {
 	panel, store, agents := startTestServer(t)
 	session := loginCookie(t, panel)
@@ -52,8 +99,8 @@ func TestInboundAPIAndWebSocketVersions(t *testing.T) {
 	keygen := decodeBody[struct {
 		Protocol string          `json:"protocol"`
 		Config   json.RawMessage `json:"config_json"`
-	}](t, doRequest(t, panel, "POST", "/api/tools/keygen", `{"protocol":"trojan","server_name":"test.example.com"}`, session, 200))
-	if keygen.Protocol != db.Trojan || compiler.ValidateParameters(keygen.Protocol, keygen.Config) != nil {
+	}](t, doRequest(t, panel, "POST", "/api/tools/keygen", `{"protocol":"hy2","server_name":"test.example.com"}`, session, 200))
+	if keygen.Protocol != db.Hysteria2 || compiler.ValidateParameters(keygen.Protocol, keygen.Config) != nil {
 		t.Fatal("keygen did not return parameters usable in the inbound API")
 	}
 	fields := db.InboundFields{Name: "TLS inbound", Protocol: keygen.Protocol, ListenPort: 2443,
@@ -179,7 +226,7 @@ esac
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- agent.Run(ctx, panel.URL, node.Token, "integration-agent", agent.SupervisorOptions{StateDir: dir, SingboxBin: binary})
+		done <- agent.Run(ctx, panel.URL, node.Token, "integration-agent", true, agent.SupervisorOptions{StateDir: dir, SingboxBin: binary})
 	}()
 	defer func() {
 		cancel()

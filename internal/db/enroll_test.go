@@ -29,7 +29,7 @@ func TestMigrateLegacyNodesForEnrollment(t *testing.T) {
 	}
 	var previous string
 	for range 2 {
-		store, err := Open(path)
+		store, err := openTestStore(t, path)
 		if err != nil {
 			t.Fatal(err)
 		}

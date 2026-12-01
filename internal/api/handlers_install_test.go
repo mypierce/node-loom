@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -36,15 +37,21 @@ func TestInstallAgentAuthenticationAndRendering(t *testing.T) {
 		doRequest(t, panel, "GET", path, "", nil, 401).Body.Close()
 	}
 	path := "/install.sh?token=" + node.Token
-	response := doRequest(t, panel, "GET", path, "", nil, 200)
+	doRequest(t, panel, "GET", path, "", nil, 400).Body.Close()
+	doRequestWithHeaders(t, panel, "GET", path, "", nil, 400, http.Header{"X-Forwarded-Proto": {"https"}}).Body.Close()
+	tlsPanel := httptest.NewTLSServer(panel.Config.Handler)
+	defer tlsPanel.Close()
+	response := doRequest(t, tlsPanel, "GET", path, "", nil, 200)
 	if response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
 		t.Fatalf("installer headers = %v", response.Header)
 	}
-	if body := readResponse(t, response); !bytes.Contains(body, []byte("local panel='"+panel.URL+"'")) {
-		t.Fatal("installer did not select the request origin")
+	if body := readResponse(t, response); !bytes.Contains(body, []byte("local panel='"+tlsPanel.URL+"'")) {
+		t.Fatal("installer did not select the TLS request origin")
 	}
 
 	session := loginCookie(t, panel)
+	doRequest(t, panel, "PUT", "/api/settings", `{"panel_external_url":"http://example.test"}`, session, 200).Body.Close()
+	doRequest(t, tlsPanel, "GET", path, "", nil, 400).Body.Close()
 	const external = "https://[2001:db8::5]:8443"
 	doRequest(t, panel, "PUT", "/api/settings", `{"panel_external_url":"`+external+`/"}`, session, 200).Body.Close()
 	body := readResponse(t, doRequest(t, panel, "GET", path, "", nil, 200))
@@ -84,6 +91,8 @@ func TestEnrollmentInstaller(t *testing.T) {
 		}
 	})
 	panel, store, _ := startTestServerWithGeoIP(t, resolver)
+	panel = httptest.NewTLSServer(panel.Config.Handler)
+	defer panel.Close()
 	token, err := store.EnrollmentToken(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -142,9 +151,10 @@ curl() {
 }
 enroll "$TEST_ENROLL_PANEL" arm64 "$TEST_ENROLL_DIR"
 `
+	caPath := testCurlCA(t, panel)
 	for range 2 {
 		command := exec.CommandContext(t.Context(), bash)
-		command.Env = append(os.Environ(), "TEST_ENROLL_DIR="+root, "TEST_ENROLL_PANEL="+panel.URL)
+		command.Env = append(os.Environ(), "TEST_ENROLL_DIR="+root, "TEST_ENROLL_PANEL="+panel.URL, "CURL_CA_BUNDLE="+caPath)
 		command.Stdin = strings.NewReader(function)
 		output, err := command.CombinedOutput()
 		if err != nil {
@@ -160,6 +170,16 @@ enroll "$TEST_ENROLL_PANEL" arm64 "$TEST_ENROLL_DIR"
 	if err != nil || string(persisted) != machineID+"\n" {
 		t.Fatalf("installer did not persist machine ID: %q, %v", persisted, err)
 	}
+}
+
+func testCurlCA(t *testing.T, server *httptest.Server) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestAgentDownloads(t *testing.T) {
@@ -192,6 +212,8 @@ func TestInstallerServiceManagers(t *testing.T) {
 		t.Skip("bash unavailable for service manager installer check")
 	}
 	panel, store, _ := startTestServer(t)
+	panel = httptest.NewTLSServer(panel.Config.Handler)
+	defer panel.Close()
 	created, err := store.CreateNode(t.Context(), db.NodeFields{Name: "lxc-node", Role: "both"})
 	if err != nil {
 		t.Fatal(err)
@@ -372,16 +394,16 @@ func TestInstallerServiceManagers(t *testing.T) {
 		}
 		sbArchive := makeTarGz("sing-box-1.99.0-linux-amd64/sing-box", "#!/bin/sh\necho sing-box-ok\n")
 		realmArchive := makeTarGz("realm", "#!/bin/sh\necho realm-ok\n")
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/SagerNet/sing-box/releases/latest":
-				http.Redirect(w, r, "http://"+r.Host+"/SagerNet/sing-box/releases/tag/v1.99.0", http.StatusFound)
+				http.Redirect(w, r, "/SagerNet/sing-box/releases/tag/v1.99.0", http.StatusFound)
 			case "/SagerNet/sing-box/releases/tag/v1.99.0":
 				w.WriteHeader(http.StatusOK)
 			case "/SagerNet/sing-box/releases/download/v1.99.0/sing-box-1.99.0-linux-amd64.tar.gz":
 				w.Write(sbArchive)
 			case "/zhboner/realm/releases/latest":
-				http.Redirect(w, r, "http://"+r.Host+"/zhboner/realm/releases/tag/v2.99.0", http.StatusFound)
+				http.Redirect(w, r, "/zhboner/realm/releases/tag/v2.99.0", http.StatusFound)
 			case "/zhboner/realm/releases/tag/v2.99.0":
 				w.WriteHeader(http.StatusOK)
 			case "/zhboner/realm/releases/download/v2.99.0/realm-x86_64-unknown-linux-musl.tar.gz":
@@ -403,6 +425,7 @@ func TestInstallerServiceManagers(t *testing.T) {
 			"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
 			"NODELOOM_BIN_DIR=" + binDir,
 			"NODELOOM_GITHUB_BASE=" + server.URL,
+			"CURL_CA_BUNDLE=" + testCurlCA(t, server),
 			"TEST_WORK_DIR=" + workDir,
 		}
 		if output, err := cmd.CombinedOutput(); err != nil {

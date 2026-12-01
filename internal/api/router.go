@@ -24,6 +24,7 @@ type server struct {
 	hub                    *hub.Hub
 	geoIP                  *geoip.Resolver
 	passwordHash           string
+	passwordAttempts       passwordAttempts
 	secureCookie           bool
 	sessionsMu             sync.Mutex
 	sessions               map[string]time.Time
@@ -168,7 +169,7 @@ func handleDBError(w http.ResponseWriter, err error) {
 	case errors.Is(err, db.ErrPortConflict), errors.Is(err, db.ErrRouteInboundConflict), errors.Is(err, db.ErrExternalStale):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrNodeName), errors.Is(err, db.ErrNodeRole), errors.Is(err, db.ErrNodeNATMode),
-		errors.Is(err, db.ErrInboundName), errors.Is(err, db.ErrInboundProtocol),
+		errors.Is(err, db.ErrInboundName), errors.Is(err, db.ErrInboundProtocol), errors.Is(err, db.ErrLegacyTrojan),
 		errors.Is(err, db.ErrInboundPort), errors.Is(err, db.ErrInboundConfig),
 		errors.Is(err, db.ErrRouteName), errors.Is(err, db.ErrRouteMode),
 		errors.Is(err, db.ErrRouteFields), errors.Is(err, db.ErrRouteReference), errors.Is(err, db.ErrShareFields),

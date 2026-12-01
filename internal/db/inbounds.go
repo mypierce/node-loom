@@ -23,7 +23,8 @@ const (
 
 var (
 	ErrInboundName     = errors.New("inbound name is required")
-	ErrInboundProtocol = errors.New("protocol must be vless-reality, hy2, ss2022, or trojan")
+	ErrInboundProtocol = errors.New("protocol must be vless-reality, hy2, or ss2022")
+	ErrLegacyTrojan    = errors.New("Trojan is only available for existing inbounds")
 	ErrInboundPort     = errors.New("listen_port must be between 1 and 65535")
 	ErrInboundConfig   = errors.New("config_json must be a JSON object")
 	ErrPortConflict    = errors.New("listen_port already in use on this node")
@@ -115,6 +116,9 @@ func (s *Store) CreateInbound(ctx context.Context, nodeID string, fields Inbound
 	if err := fields.Validate(); err != nil {
 		return Inbound{}, err
 	}
+	if fields.Protocol == Trojan {
+		return Inbound{}, ErrLegacyTrojan
+	}
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return Inbound{}, err
@@ -139,6 +143,9 @@ func (s *Store) saveInbound(ctx context.Context, id, nodeID string, fields Inbou
 		current, err := scanInbound(tx.QueryRowContext(ctx, "SELECT "+inboundColumns+" FROM inbounds WHERE id = ?", id))
 		if err != nil {
 			return Inbound{}, err
+		}
+		if fields.Protocol == Trojan && current.Protocol != Trojan {
+			return Inbound{}, ErrLegacyTrojan
 		}
 		nodeID = current.NodeID
 	}

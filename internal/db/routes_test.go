@@ -162,7 +162,7 @@ func TestRealmPortConflictsAndConcurrentReservations(t *testing.T) {
 
 func routeFixtures(t *testing.T) (*Store, []Inbound, Inbound) {
 	t.Helper()
-	store, err := Open(filepath.Join(t.TempDir(), "routes.db"))
+	store, err := openTestStore(t, filepath.Join(t.TempDir(), "routes.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

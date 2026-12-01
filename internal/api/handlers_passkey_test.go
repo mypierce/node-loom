@@ -41,7 +41,7 @@ type passkeyTestPanel struct {
 
 func newPasskeyTestPanel(t *testing.T) passkeyTestPanel {
 	t.Helper()
-	t.Setenv("PULSERELAY_ADMIN_PASS", testPassword)
+	t.Setenv("NODELOOM_ADMIN_PASS", testPassword)
 	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)

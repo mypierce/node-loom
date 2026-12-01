@@ -9,7 +9,7 @@ import (
 )
 
 func TestInboundCRUD(t *testing.T) {
-	store, err := Open(filepath.Join(t.TempDir(), "inbounds.db"))
+	store, err := openTestStore(t, filepath.Join(t.TempDir(), "inbounds.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestInboundCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields := InboundFields{Name: " primary ", Protocol: Trojan, ListenPort: 65535,
+	fields := InboundFields{Name: " primary ", Protocol: Hysteria2, ListenPort: 65535,
 		Enabled: true, ConfigJSON: json.RawMessage(`{"password":"test"}`)}
 	if _, err := store.CreateInbound(ctx, "missing", fields); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("create for missing node: %v", err)
@@ -89,7 +89,7 @@ func TestInboundCRUD(t *testing.T) {
 }
 
 func TestInboundConcurrentPortConflict(t *testing.T) {
-	store, err := Open(filepath.Join(t.TempDir(), "inbounds.db"))
+	store, err := openTestStore(t, filepath.Join(t.TempDir(), "inbounds.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

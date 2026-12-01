@@ -63,7 +63,7 @@ enroll() {
 
     response=$(printf '%s,"machine_id":"%s","hostname":"%s","os":"linux","arch":"%s","ipv4":"%s","ipv6":"%s","local_ipv4":"%s"}' \
         "$payload" "$machine_id" "$hostname" "$arch" "$ipv4" "$ipv6" "$local_ipv4" |
-        curl --proto '=http,https' -fsS --max-time 15 -H 'Content-Type: application/json' \
+        curl -q --proto '=https' -fsS --max-time 15 -H 'Content-Type: application/json' \
             --data-binary @- "$panel/api/agent/enroll") || return 1
     if [[ ! "$response" =~ $token_pattern ]]; then
         printf '%s\n' 'Node-Loom did not return a valid node token.' >&2
@@ -100,12 +100,8 @@ main() {
     ensure_singbox "$arch" "$work_dir"
     ensure_realm "$arch" "$work_dir"
 
-    if curl --proto '=http,https' --proto-redir '=http,https' -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
-        install -d -m 0755 /usr/local/bin
-        install -m 0755 "$work_dir/agent" "${agent_path}.new"
-        mv -f "${agent_path}.new" "$agent_path"
-    elif [[ ! -x "$agent_path" ]]; then
-        printf 'Place nodeloom-agent-linux-%s in the panel dist/ directory, or install it as %s on this host.\n' "$arch" "$agent_path" >&2
+    if ! curl -q --proto '=https' --proto-redir '=https' -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
+        printf 'Could not download nodeloom-agent-linux-%s over HTTPS. Check the panel dist/ directory and TLS configuration.\n' "$arch" >&2
         return 1
     fi
 
@@ -117,7 +113,11 @@ main() {
     fi
 {{end -}}
     printf 'NODELOOM_SERVER=%s\nNODELOOM_NODE_TOKEN=%s\n' "$panel" "$token" > "$work_dir/agent.env"
-    install -m 0600 "$work_dir/agent.env" /etc/nodeloom/agent.env
+    # Publish the HTTPS endpoint before replacing the binary. Older agents can
+    # use the new endpoint if the installation stops between the two writes.
+    install -m 0600 "$work_dir/agent.env" /etc/nodeloom/agent.env.new
+    mv -f /etc/nodeloom/agent.env.new /etc/nodeloom/agent.env
+    install_binary_atomic "$work_dir/agent" "$agent_path"
     install_service "$work_dir"
 }
 
@@ -265,7 +265,7 @@ cleanup_legacy_service() {
 github_latest_tag() {
     local repo=$1 fallback=$2 effective='' tag=''
     local base_url=${NODELOOM_GITHUB_BASE:-https://github.com}
-    effective=$(curl --proto '=http,https' --proto-redir '=http,https' -fsSLI -o /dev/null -w '%{url_effective}' --max-time 10 "${base_url}/${repo}/releases/latest" 2>/dev/null || true)
+    effective=$(curl -q --proto '=https' --proto-redir '=https' -fsSLI -o /dev/null -w '%{url_effective}' --max-time 10 "${base_url}/${repo}/releases/latest" 2>/dev/null || true)
     tag=${effective##*/}
     if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][a-zA-Z0-9.]+)?$ ]]; then
         printf '%s' "$tag"
@@ -294,7 +294,7 @@ ensure_singbox() {
     archive="${work_dir}/sing-box.tar.gz"
     extract_dir="${work_dir}/sing-box-extract"
     printf 'Installing sing-box %s...\n' "$tag"
-    if curl --proto '=http,https' --proto-redir '=http,https' -fsSL --max-time 60 \
+    if curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 60 \
         "${base_url}/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-linux-${arch}.tar.gz" -o "$archive"; then
         mkdir -p "$extract_dir"
         if tar -xzf "$archive" -C "$extract_dir" 2>/dev/null; then
@@ -329,7 +329,7 @@ ensure_realm() {
     archive="${work_dir}/realm.tar.gz"
     extract_dir="${work_dir}/realm-extract"
     printf 'Installing realm %s...\n' "$tag"
-    if curl --proto '=http,https' --proto-redir '=http,https' -fsSL --max-time 60 \
+    if curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 60 \
         "${base_url}/zhboner/realm/releases/download/${tag}/realm-${realm_arch}-unknown-linux-musl.tar.gz" -o "$archive"; then
         mkdir -p "$extract_dir"
         if tar -xzf "$archive" -C "$extract_dir" 2>/dev/null; then

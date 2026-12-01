@@ -153,7 +153,7 @@ func TestAgentAcknowledgesMissingRealmAndStillProbes(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- agent.Run(ctx, panel.URL, line.Token, "realm-test", agent.SupervisorOptions{
+		done <- agent.Run(ctx, panel.URL, line.Token, "realm-test", true, agent.SupervisorOptions{
 			StateDir: dir, SingboxBin: binary, RealmBin: filepath.Join(dir, "missing-realm"),
 		})
 	}()

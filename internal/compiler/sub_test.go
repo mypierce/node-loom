@@ -2,14 +2,25 @@ package compiler
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"math/big"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -79,9 +90,9 @@ func TestCompileSubscriptionModesAndProtocols(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if mode == db.ClientChain {
+				if mode == db.ClientChain || want.Protocol == db.Hysteria2 || want.Protocol == db.Trojan {
 					if meta.SkippedCount != 1 || len(uri) != 0 {
-						t.Fatalf("URI export did not skip client chain: %q, %+v", uri, meta)
+						t.Fatalf("URI export did not skip a chain or self-signed endpoint: %q, %+v", uri, meta)
 					}
 					return
 				}
@@ -235,7 +246,10 @@ func checkClashProxy(t *testing.T, proxy map[string]any, kind, host string, port
 			t.Fatalf("Clash Reality fields = %+v", proxy)
 		}
 	case db.Hysteria2, db.Trojan:
-		if proxy["password"] != params.Password || proxy["sni"] != params.ServerName || proxy["skip-cert-verify"] != true {
+		block, _ := pem.Decode([]byte(params.Certificate))
+		pin := fmt.Sprintf("%x", sha256.Sum256(block.Bytes))
+		if proxy["password"] != params.Password || proxy["sni"] != params.ServerName ||
+			proxy["skip-cert-verify"] != false || proxy["fingerprint"] != pin {
 			t.Fatalf("Clash TLS fields = %+v", proxy)
 		}
 	case db.Shadowsocks:
@@ -259,10 +273,10 @@ func checkShareLink(t *testing.T, link *url.URL, inbound db.Inbound) {
 		}
 	case db.Hysteria2, db.Trojan:
 		if link.User.Username() != params.Password || query.Get("sni") != params.ServerName ||
-			query.Get("insecure") != "1" {
+			query.Has("insecure") || query.Has("allowInsecure") {
 			t.Fatalf("TLS share link = %s", link)
 		}
-		if inbound.Protocol == db.Trojan && (query.Get("allowInsecure") != "1" || query.Get("security") != "tls") {
+		if inbound.Protocol == db.Trojan && query.Get("security") != "tls" {
 			t.Fatalf("Trojan share link = %s", link)
 		}
 	case db.Shadowsocks:
@@ -273,10 +287,60 @@ func checkShareLink(t *testing.T, link *url.URL, inbound db.Inbound) {
 	}
 }
 
+func TestCASignedManagedTLSUsesNormalVerification(t *testing.T) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := &x509.Certificate{Subject: pkix.Name{CommonName: "test CA"}}
+	for _, inbound := range generatedInbounds(t) {
+		if inbound.Protocol != db.Hysteria2 && inbound.Protocol != db.Trojan {
+			continue
+		}
+		params := subscriptionTestParameters(t, inbound)
+		pair, err := tls.X509KeyPair([]byte(params.Certificate), []byte(params.Key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := &x509.Certificate{
+			SerialNumber: big.NewInt(1), Subject: pair.Leaf.Subject,
+			DNSNames: []string{params.ServerName}, NotBefore: time.Now().Add(-time.Hour),
+			NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, ca, pair.Leaf.PublicKey, privateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params.Certificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+		inbound.ConfigJSON, err = json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint := subscriptionEndpoint{host: "192.0.2.10", port: inbound.ListenPort, inbound: inbound}
+		out, err := endpoint.outbound("relay")
+		if err != nil || out.TLS == nil || out.TLS.Insecure || len(out.TLS.Certificate) != 0 || !endpoint.supportsURI() {
+			t.Fatalf("CA-signed TLS did not use default certificate verification: %+v, %v", out.TLS, err)
+		}
+		proxy, err := clashProxy("relay", endpoint)
+		if err != nil || proxy["fingerprint"] != nil || proxy["skip-cert-verify"] != false {
+			t.Fatalf("CA-signed Clash configuration = %+v, %v", proxy, err)
+		}
+		uri, err := shareLink("relay", endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := url.Parse(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkShareLink(t, link, inbound)
+	}
+}
+
 func TestDualStackSubscriptionExportsIPv4AndIPv6(t *testing.T) {
 	inbound := subscriptionTestCredentials(t, generatedInbounds(t)[0], "dual")
 	inbound.ID, inbound.NodeID = "in-dual", "node-dual"
-	landing := subscriptionTestCredentials(t, generatedInbounds(t)[1], "landing")
+	landing := subscriptionTestCredentials(t, generatedInbounds(t)[0], "landing")
 	landing.ID, landing.NodeID = "in-landing", "node-landing"
 	inputs := db.SubscriptionInputs{
 		Routes: []db.Route{

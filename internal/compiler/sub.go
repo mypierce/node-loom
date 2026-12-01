@@ -95,6 +95,20 @@ func (e subscriptionEndpoint) address() string {
 	return net.JoinHostPort(e.host, strconv.Itoa(e.port))
 }
 
+func (e subscriptionEndpoint) supportsURI() bool {
+	switch e.protocol() {
+	case db.SOCKS5, db.HTTPProxy:
+		return false
+	case db.Hysteria2, db.Trojan:
+		if e.external == nil {
+			out, err := e.outbound("")
+			// The URI format cannot reliably carry the required pin across clients.
+			return err != nil || out.TLS.certificateFingerprint == ""
+		}
+	}
+	return true
+}
+
 type subscriptionRoute struct {
 	PublishedRoute
 	endpoint subscriptionEndpoint
@@ -163,7 +177,7 @@ func subscriptionRoutes(inputs db.SubscriptionInputs) ([]subscriptionRoute, prox
 			routes = append(routes, subscriptionRoute{
 				PublishedRoute: PublishedRoute{ID: id, Name: names.take(displayName), Mode: route.Mode,
 					Protocol: ep.protocol(), Address: ep.address(),
-					URI: route.Mode != db.ClientChain && ep.protocol() != db.SOCKS5 && ep.protocol() != db.HTTPProxy},
+					URI: route.Mode != db.ClientChain && ep.supportsURI()},
 				endpoint: ep, upstream: up,
 			})
 		}
@@ -278,6 +292,9 @@ func clashProxy(name string, endpoint subscriptionEndpoint) (map[string]any, err
 	}
 	if out.TLS != nil {
 		proxy["skip-cert-verify"] = out.TLS.Insecure
+		if out.TLS.certificateFingerprint != "" {
+			proxy["fingerprint"] = out.TLS.certificateFingerprint
+		}
 		if out.TLS.ServerName != "" {
 			key := "sni"
 			if out.Type == "vless" {

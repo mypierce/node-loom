@@ -12,7 +12,7 @@ func TestPasskeyMigrationAndCRUD(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "panel.db")
 	open := func() *Store {
 		t.Helper()
-		store, err := Open(path)
+		store, err := openTestStore(t, path)
 		if err != nil {
 			t.Fatal(err)
 		}

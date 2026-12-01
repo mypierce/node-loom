@@ -35,6 +35,7 @@ type Register struct {
 	RealmVersion   string `json:"realm_version"`
 	AgentVersion   string `json:"agent_version,omitempty"`
 	AgentSHA256    string `json:"agent_sha256,omitempty"`
+	SecureUpdates  bool   `json:"secure_updates,omitempty"`
 }
 
 type UpdateAgent struct {

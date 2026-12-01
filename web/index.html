@@ -266,7 +266,7 @@
                   <p class="muted wrap text-xs" x-show="node.tags" x-text="node.tags"></p>
                   <p class="mono muted wrap text-xs" x-show="node.arch || node.agent_version"
                      x-text="[node.arch, node.agent_version ? 'Agent ' + node.agent_version : ''].filter(Boolean).join(' · ')"></p>
-                  <p class="warning text-xs" x-show="node.agent_update_available">检测到新版本，等待自动更新</p>
+                  <p class="warning text-xs" x-show="node.agent_update_available" x-text="node.agent_update_automatic ? '检测到新版本，等待自动更新' : '检测到新版本，请用 HTTPS 安装命令手动更新'"></p>
                   <p class="muted text-xs" x-show="node.last_seen" x-text="'最后上报 ' + dateTime(node.last_seen)"></p>
                   <p class="danger wrap text-xs whitespace-pre-wrap" x-show="node.sync_status === 'error'" x-text="node.sync_error"></p>
                 </div>
@@ -485,7 +485,7 @@
           <label class="block text-lg font-semibold" for="panel-external-url">面板外部访问地址</label>
           <input id="panel-external-url" x-model="panelURLDraft" class="field mono" type="url" placeholder="https://panel.example.com"
                  aria-describedby="panel-url-help" @input="settingsStatus = ''">
-          <p id="panel-url-help" class="muted text-sm">用于生成订阅与安装命令。留空时使用当前页面的访问地址。</p>
+          <p id="panel-url-help" class="muted text-sm">安装 Agent 需要填写 HTTPS 地址。留空时，订阅链接使用当前页面的访问地址。</p>
           <div class="flex flex-wrap items-center gap-3">
             <button class="button primary" type="submit" :disabled="busy">保存地址</button>
             <span class="muted text-sm" x-text="settingsStatus" role="status"></span>
@@ -496,7 +496,7 @@
       <section x-show="publishedRoutes !== null" class="card min-w-0 overflow-hidden" aria-labelledby="published-routes">
         <div class="p-5">
           <h2 id="published-routes" class="text-lg font-semibold">全量订阅中的节点</h2>
-          <p class="muted mt-1 text-sm">客户端链式仅支持 Clash / Mihomo，URI 订阅会跳过这些节点。</p>
+          <p class="muted mt-1 text-sm">URI 订阅会跳过客户端链式和使用自签证书的节点，这些节点可用 Clash / Mihomo 导入。</p>
         </div>
         <p x-show="!publishedRoutes?.length" class="rule muted px-5 py-6">暂无可导出的节点。</p>
         <div x-show="publishedRoutes?.length" class="rule overflow-x-auto">
@@ -631,9 +631,10 @@
         <textarea x-ref="command" class="field" rows="3" readonly :value="setupCommand"></textarea>
       </label>
       <div class="mt-4 flex items-center gap-3">
-        <button class="button primary" type="button" @click="copyCommand">复制命令</button>
+        <button class="button primary" type="button" :disabled="!setupCommand" @click="copyCommand">复制命令</button>
         <span class="muted text-sm" role="status" x-text="copyStatus"></span>
       </div>
+      <p class="warning mt-3 text-sm" x-show="!agentPanelOrigin">请在订阅中心配置 HTTPS 面板外部访问地址。</p>
       <div x-show="mode === 'install' && setup?.id" class="rule mt-4 space-y-3 pt-3">
         <p class="muted text-sm" role="status" x-text="nodes.find(node => node.id === setup?.id)?.online ? 'Agent 已上线' : '已建档 · 等待 Agent 上线'"></p>
         <button class="button" type="button" x-show="routeResource.side" :disabled="busy" @click="useRouteHost(setup)">继续配置链路</button>
@@ -656,6 +657,7 @@
       <label class="block">安装命令
         <textarea x-ref="enrollCommand" class="field mono" rows="4" readonly :value="enrollCommand"></textarea>
       </label>
+      <p class="warning text-sm" x-show="!agentPanelOrigin">请在订阅中心配置 HTTPS 面板外部访问地址。</p>
       <div class="flex flex-wrap items-center gap-2">
         <button class="button primary" type="button" :disabled="busy || !enrollCommand" @click="copyEnrollCommand">复制命令</button>
         <button class="button danger" type="button" :disabled="busy" @click="show('rotate-enroll-token')">重置接入密钥</button>
@@ -730,7 +732,9 @@
                 <option value="vless-reality">VLESS + Reality</option>
                 <option value="hy2">Hysteria2</option>
                 <option value="ss2022">SS-2022</option>
-                <option value="trojan">Trojan</option>
+                <template x-if="draft.id && inbounds.some(inbound => inbound.id === draft.id && inbound.protocol === 'trojan')">
+                  <option value="trojan" :selected="draft.protocol === 'trojan'">Trojan（已有）</option>
+                </template>
               </select>
             </label>
             <label>监听端口
@@ -1047,7 +1051,7 @@
               <input class="field mono min-w-0" type="text" readonly :value="link.uri" @focus="$event.target.select()">
               <button class="button shrink-0" type="button" @click="copyRouteText(link.uri)">复制</button>
             </div>
-            <p x-show="!link.uri" class="muted text-xs">客户端链式 / SOCKS / HTTP 不支持单条分享链接，请复制下方 Clash / Mihomo 配置。</p>
+            <p x-show="!link.uri" class="muted text-xs">此链路可通过下方 Clash / Mihomo 配置导入。</p>
           </div>
         </template>
       </div>
@@ -1191,8 +1195,13 @@
             enroll: '一键接入新主机', 'rotate-enroll-token': '重置接入密钥', passkeys: 'Passkey 管理' }[this.mode] || '';
         },
         get panelOrigin() { return this.settings?.panel_external_url || location.origin; },
+        get agentPanelOrigin() {
+          const origin = this.settings?.panel_external_url || '';
+          return origin.startsWith('https://') ? origin : '';
+        },
         installCommand(params) {
-          return "curl -fsSL '" + this.panelOrigin + "/install.sh?" + new URLSearchParams(params) + "' | sudo bash";
+          if (!this.agentPanelOrigin) return '';
+          return "curl -q --proto '=https' --proto-redir '=https' -fsSL '" + this.agentPanelOrigin + "/install.sh?" + new URLSearchParams(params) + "' | sudo bash";
         },
         get enrollCommand() {
           if (!this.settings?.enroll_token) return '';
@@ -1201,9 +1210,9 @@
           return this.installCommand(params);
         },
         get setupCommand() {
-          if (!this.setup) return '';
+          if (!this.setup || !this.agentPanelOrigin) return '';
           if (this.mode === 'install') return this.installCommand({ token: this.setup.token });
-          return './agent --server ' + location.origin + ' --token ' + this.setup.token;
+          return './agent --server ' + this.agentPanelOrigin + ' --token ' + this.setup.token;
         },
         async request(path, method = 'GET', data, timeout = 10000) {
           const options = { method, cache: 'no-store', signal: AbortSignal.timeout(timeout) };
@@ -1528,8 +1537,8 @@
         randomizeNewService() {
           if (this.draft.id) return;
           const port = this.randomServicePort();
-          if (!this.draft.name || /^(VLESS-Reality|HY2|SS2022|Trojan)-\d+$/.test(this.draft.name)) {
-            const labels = { 'vless-reality': 'VLESS-Reality', hy2: 'HY2', ss2022: 'SS2022', trojan: 'Trojan' };
+          if (!this.draft.name || /^(VLESS-Reality|HY2|SS2022)-\d+$/.test(this.draft.name)) {
+            const labels = { 'vless-reality': 'VLESS-Reality', hy2: 'HY2', ss2022: 'SS2022' };
             this.draft.name = (labels[this.draft.protocol] || this.draft.protocol) + '-' + port;
           }
           this.draft.listen_port = port;
@@ -1540,8 +1549,8 @@
           this.draft.config_json = {};
           this.dialogError = '';
           if (!this.draft.id) {
-            if (!this.draft.name || /^(VLESS-Reality|HY2|SS2022|Trojan)-\d+$/.test(this.draft.name)) {
-              const labels = { 'vless-reality': 'VLESS-Reality', hy2: 'HY2', ss2022: 'SS2022', trojan: 'Trojan' };
+            if (!this.draft.name || /^(VLESS-Reality|HY2|SS2022)-\d+$/.test(this.draft.name)) {
+              const labels = { 'vless-reality': 'VLESS-Reality', hy2: 'HY2', ss2022: 'SS2022' };
               this.draft.name = (labels[protocol] || protocol) + '-' + this.draft.listen_port;
             }
             return this.generateService(true);
@@ -2161,6 +2170,7 @@
         errorText(error) {
           const messages = {
             'invalid password': '密码不正确。',
+            'too many password attempts': '密码登录尝试过多，请稍后重试。',
             'invalid or expired passkey challenge': 'Passkey 验证已过期或已使用，请重新操作。',
             'passkey requires the panel HTTPS origin or localhost': '请使用面板配置的 HTTPS 地址或 localhost 访问。',
             'use localhost instead of 127.0.0.1 for passkeys': '请将地址中的 127.0.0.1 改为 localhost 后重试。',
@@ -2175,6 +2185,7 @@
             'role must be line, landing, or both': '请选择有效角色。',
             'nat_mode must be auto, direct, or nat': '请选择有效的网络类型。',
             'inbound name is required': '请输入入站名称。',
+            'Trojan is only available for existing inbounds': 'Trojan 仅供维护已有入站，请选择其他协议。',
             'listen_port must be between 1 and 65535': '监听端口必须在 1–65535 之间。',
             'listen_port already in use on this node': '该主机的入站或 Realm 链路已占用此端口。',
             'route name is required': '请输入链路名称。',

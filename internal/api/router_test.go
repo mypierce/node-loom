@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func startTestServerWithGeoIP(t *testing.T, resolver *geoip.Resolver) (*httptest
 
 func startTestServerWithClients(t *testing.T, resolver *geoip.Resolver, client *http.Client) (*httptest.Server, *db.Store, *hub.Hub) {
 	t.Helper()
-	t.Setenv("PULSERELAY_ADMIN_PASS", testPassword)
+	t.Setenv("NODELOOM_ADMIN_PASS", testPassword)
 	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +141,64 @@ func TestAuthLoginAndLogout(t *testing.T) {
 		t.Fatal("logout did not expire the browser cookie")
 	}
 	doRequest(t, panel, "GET", "/api/nodes", "", session, 401).Body.Close()
+}
+
+func TestPasswordLoginRateLimit(t *testing.T) {
+	panel, _, _ := startTestServer(t)
+	for range loginPeerLimit {
+		doRequest(t, panel, "POST", "/api/login", `{"password":"wrong"}`, nil, 401).Body.Close()
+	}
+	headers := http.Header{"X-Forwarded-For": {"198.51.100.1"}}
+	resp := doRequestWithHeaders(t, panel, "POST", "/api/login", `{"password":"`+testPassword+`"}`, nil, 429, headers)
+	resp.Body.Close()
+	if resp.Header.Get("Retry-After") == "" || len(resp.Cookies()) != 0 {
+		t.Fatalf("throttled login headers = %v", resp.Header)
+	}
+}
+
+func TestAgentUpdateRequiresSecureUpdateSupport(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("dist", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("dist/nodeloom-agent-linux-amd64", []byte("new version"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	panel, store, _ := startTestServer(t)
+	tlsPanel := httptest.NewTLSServer(panel.Config.Handler)
+	defer tlsPanel.Close()
+	node, err := store.CreateNode(t.Context(), db.NodeFields{Name: "Agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := websocket.Dialer{
+		TLSClientConfig:  tlsPanel.Client().Transport.(*http.Transport).TLSClientConfig,
+		HandshakeTimeout: 5 * time.Second,
+	}
+	for _, tc := range []struct {
+		supportsUpdates bool
+		firstMessage    string
+	}{
+		{false, proto.TypeApplyConfig},
+		{true, proto.TypeUpdateAgent},
+	} {
+		conn, _, err := dialer.DialContext(t.Context(), "wss"+strings.TrimPrefix(tlsPanel.URL, "https")+proto.AgentPath,
+			http.Header{"Authorization": {"Bearer " + node.Token}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		sendWS(t, conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: proto.Register{
+			Hostname: "test", OS: "linux", Arch: "amd64", AgentSHA256: "previous", SecureUpdates: tc.supportsUpdates,
+		}})
+		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var message proto.Message[json.RawMessage]
+		if err := conn.ReadJSON(&message); err != nil || message.Type != tc.firstMessage {
+			t.Fatalf("first message for secure_updates=%v was %q, want %q: %v", tc.supportsUpdates, message.Type, tc.firstMessage, err)
+		}
+	}
 }
 
 func TestAgentWebSocketLifecycle(t *testing.T) {

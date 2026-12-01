@@ -65,16 +65,12 @@ func (s *server) installAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw := setting.Value
-	if raw == "" {
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		raw = scheme + "://" + r.Host
+	if raw == "" && r.TLS != nil {
+		raw = "https://" + r.Host
 	}
 	origin, ok := panelOrigin(raw)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid panel origin")
+	if !ok || !strings.HasPrefix(origin, "https://") {
+		writeError(w, http.StatusBadRequest, "configure an HTTPS panel external URL to install agents")
 		return
 	}
 

@@ -42,7 +42,7 @@ func TestMigratePhaseFiveRoutes(t *testing.T) {
 	}
 	ctx := t.Context()
 	for range 2 {
-		store, err := Open(path)
+		store, err := openTestStore(t, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func TestMigratePhaseFiveRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	store, err := Open(path)
+	store, err := openTestStore(t, path)
 	if err != nil {
 		t.Fatal(err)
 	}

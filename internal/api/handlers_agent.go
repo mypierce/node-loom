@@ -176,7 +176,7 @@ func closeAgent(conn *websocket.Conn, code int, message string) {
 }
 
 func (s *server) maybeSendAgentUpdate(id string, conn *websocket.Conn, report proto.Register) {
-	if report.OS != "linux" || report.AgentSHA256 == "" {
+	if report.OS != "linux" || !report.SecureUpdates || report.AgentSHA256 == "" {
 		return
 	}
 	targetSHA256, ok := agentBinarySHA256(report.Arch)
