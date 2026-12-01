@@ -31,6 +31,7 @@ type Node struct {
 	CreatedAt  int64  `json:"created_at"`
 	NodeFields
 	NodeGeoIP
+	geoIPNamePending bool
 }
 
 // IsNAT reports whether the node appears to be behind IPv4 NAT based on its
@@ -87,7 +88,7 @@ type Setting struct {
 const nodeColumns = `id, token, name, role, COALESCE(region, ''), COALESCE(tags, ''),
 	COALESCE(public_ipv4, ''), COALESCE(public_ipv6, ''), COALESCE(local_ipv4, ''), COALESCE(nat_mode, ''), COALESCE(arch, ''),
 	COALESCE(override_host, ''), created_at, COALESCE(machine_id, ''),
-	COALESCE(country_code, ''), COALESCE(country, ''), COALESCE(isp, '')`
+	COALESCE(country_code, ''), COALESCE(country, ''), COALESCE(isp, ''), geoip_name_pending`
 
 func (f *NodeFields) normalize() error {
 	f.Name = strings.TrimSpace(f.Name)
@@ -141,7 +142,7 @@ func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	err := row.Scan(&n.ID, &n.Token, &n.Name, &n.Role, &n.Region, &n.Tags,
 		&n.PublicIPv4, &n.PublicIPv6, &n.LocalIPv4, &n.NATMode, &n.Arch, &n.OverrideHost, &n.CreatedAt,
-		&n.MachineID, &n.CountryCode, &n.Country, &n.ISP)
+		&n.MachineID, &n.CountryCode, &n.Country, &n.ISP, &n.geoIPNamePending)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -178,8 +179,11 @@ func (s *Store) UpdateNode(ctx context.Context, id string, fields NodeFields) (N
 	if err := fields.normalize(); err != nil {
 		return Node{}, err
 	}
-	return scanNode(s.QueryRowContext(ctx, `UPDATE nodes SET name = ?, role = ?, region = ?, tags = ?, override_host = ?, nat_mode = ?
-		WHERE id = ? RETURNING `+nodeColumns, fields.Name, fields.Role, fields.Region, fields.Tags, fields.OverrideHost, fields.NATMode, id))
+	return scanNode(s.QueryRowContext(ctx, `UPDATE nodes SET
+		name = ?, role = ?, region = ?, tags = ?, override_host = ?, nat_mode = ?,
+		geoip_name_pending = geoip_name_pending AND name = ?
+		WHERE id = ? RETURNING `+nodeColumns, fields.Name, fields.Role, fields.Region, fields.Tags, fields.OverrideHost,
+		fields.NATMode, fields.Name, id))
 }
 
 func (s *Store) UpdateRegistration(ctx context.Context, id, token, arch, ipv4, ipv6, localIPv4 string) error {

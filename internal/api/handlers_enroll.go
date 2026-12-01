@@ -95,9 +95,6 @@ func (s *server) enrollAgent(w http.ResponseWriter, r *http.Request) {
 		location = s.lookupGeoIP(ctx, lookup4, lookup6)
 	}
 	fields := db.NodeFields{Name: strings.TrimSpace(input.Name), Role: input.Role}
-	if fields.Name == "" {
-		fields.Name = defaultEnrollName(location, input.Hostname)
-	}
 
 	s.topologyMu.Lock()
 	defer s.topologyMu.Unlock()
@@ -119,7 +116,7 @@ func (s *server) enrollAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	node, err = s.store.EnrollNode(ctx, fields, input.MachineID, strings.TrimSpace(input.Arch), ipv4, ipv6, localIPv4, location)
+	node, err = s.store.EnrollNode(ctx, fields, input.Hostname, input.MachineID, strings.TrimSpace(input.Arch), ipv4, ipv6, localIPv4, location)
 	if err != nil {
 		handleDBError(w, err)
 		return
@@ -152,14 +149,4 @@ func enrollIP(raw string, ipv4 bool) (string, bool) {
 func (s *server) lookupGeoIP(ctx context.Context, ipv4, ipv6 string) db.NodeGeoIP {
 	result := s.geoIP.Lookup(ctx, ipv4, ipv6)
 	return db.NodeGeoIP{CountryCode: result.CountryCode, Country: result.Country, ISP: result.ISP}
-}
-
-func defaultEnrollName(location db.NodeGeoIP, hostname string) string {
-	if location.CountryCode != "" && location.ISP != "" {
-		return geoip.CountryFlag(location.CountryCode) + " " + location.CountryCode + " · " + location.ISP
-	}
-	if hostname = strings.TrimSpace(hostname); hostname != "" {
-		return hostname
-	}
-	return "Node-Loom Agent"
 }

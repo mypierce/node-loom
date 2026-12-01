@@ -1,17 +1,21 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gorilla/websocket"
 
 	"pulse-relay/internal/db"
 	"pulse-relay/internal/geoip"
+	"pulse-relay/internal/hub"
 	"pulse-relay/internal/proto"
 )
 
@@ -108,6 +112,98 @@ func TestRegisterAgentBackfillsGeoIP(t *testing.T) {
 		return err == nil && current.ISP == "Oracle" && current.CountryCode == "KR" &&
 			current.Country == "Existing country name" && current.Name == "Manually named"
 	})
+}
+
+func TestEnrollNameAfterGeoIPBackfill(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	token, err := store.EnrollmentToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const generated = "🇰🇷 KR · Oracle"
+	for _, tc := range []struct {
+		label, hostname, explicitName, editedName, fallback, want string
+		reenroll                                                  bool
+	}{
+		{label: "hostname", hostname: "seoul", fallback: "seoul", want: generated},
+		{label: "no hostname", fallback: "Node-Loom Agent", want: generated},
+		{label: "explicit hostname", hostname: "seoul", explicitName: "seoul", fallback: "seoul", want: "seoul"},
+		{label: "panel edit", hostname: "seoul", editedName: "My Seoul Node", fallback: "seoul", want: "My Seoul Node"},
+		{label: "re-enrollment", hostname: "seoul", fallback: "seoul", want: generated, reenroll: true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			var geoIPReady atomic.Bool
+			resolver := geoip.New(geoip.Options{Transport: testGeoIPTransport(func(*http.Request) (*http.Response, error) {
+				if !geoIPReady.Load() {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"success":true,"country_code":"KR","country":"South Korea","connection":{"isp":"Oracle"}}`)),
+				}, nil
+			})})
+			s := &server{
+				ctx: t.Context(), store: store, hub: hub.New(nil), geoIP: resolver,
+				geoAttempted: make(map[string]bool),
+			}
+			body, err := json.Marshal(enrollRequest{
+				EnrollToken: token, MachineID: tc.label, Hostname: tc.hostname, Name: tc.explicitName, IPv4: "8.8.8.8",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			enroll := func(wantStatus int) enrollResponse {
+				t.Helper()
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/agent/enroll", strings.NewReader(string(body)))
+				req.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				s.enrollAgent(response, req)
+				if response.Code != wantStatus {
+					t.Fatalf("enroll status = %d, want %d: %s", response.Code, wantStatus, response.Body)
+				}
+				return decodeBody[enrollResponse](t, response.Result())
+			}
+			created := enroll(http.StatusCreated)
+			if created.Name != tc.fallback || created.NodeGeoIP != (db.NodeGeoIP{}) {
+				t.Fatalf("node after GeoIP timeout = %+v", created)
+			}
+			node, err := store.Node(t.Context(), created.NodeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.editedName != "" {
+				node.Name = tc.editedName
+				if _, err := store.UpdateNode(t.Context(), node.ID, node.NodeFields); err != nil {
+					t.Fatal(err)
+				}
+			}
+			geoIPReady.Store(true)
+			if tc.reenroll {
+				updated := enroll(http.StatusOK)
+				if updated.NodeID != created.NodeID || updated.NodeToken != created.NodeToken || updated.Name != tc.want {
+					t.Fatalf("node after re-enrollment = %+v", updated)
+				}
+			} else {
+				if _, err := s.registerAgent(t.Context(), node, nil, proto.Register{Arch: "arm64"}); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, func() bool {
+					current, err := store.Node(t.Context(), node.ID)
+					return err == nil && current.ISP == "Oracle"
+				})
+			}
+			current, err := store.Node(t.Context(), node.ID)
+			if err != nil || current.Name != tc.want ||
+				current.NodeGeoIP != (db.NodeGeoIP{CountryCode: "KR", Country: "South Korea", ISP: "Oracle"}) {
+				t.Fatalf("node after GeoIP backfill = %+v, %v; want name %q", current, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestConcurrentEnrollmentWithPeerIP(t *testing.T) {
