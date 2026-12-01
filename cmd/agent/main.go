@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"pulse-relay/internal/agent"
@@ -19,7 +20,20 @@ func main() {
 	stateDir := flag.String("state-dir", "", "configuration directory (defaults to /var/lib/nodeloom or a temporary directory in the working directory)")
 	singboxBin := flag.String("singbox-bin", "sing-box", "path to the sing-box executable")
 	realmBin := flag.String("realm-bin", "realm", "path to the realm executable")
+	sshPort := flag.Int("ssh-port", 22, "local SSH port for panel terminal sessions, or 0 to disable")
 	flag.Parse()
+	if value := os.Getenv("NODELOOM_SSH_PORT"); value != "" {
+		explicit := false
+		flag.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "ssh-port" })
+		if !explicit {
+			port, err := strconv.Atoi(value)
+			if err != nil {
+				slog.Error("NODELOOM_SSH_PORT must be a port number")
+				os.Exit(1)
+			}
+			*sshPort = port
+		}
+	}
 	if *server == "" {
 		if *server = os.Getenv("NODELOOM_SERVER"); *server == "" {
 			*server = os.Getenv("PULSERELAY_SERVER")
@@ -33,7 +47,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := agent.Run(ctx, *server, *token, *name, *allowInsecure, agent.SupervisorOptions{StateDir: *stateDir, SingboxBin: *singboxBin, RealmBin: *realmBin}); err != nil {
+	if err := agent.Run(ctx, *server, *token, *name, *allowInsecure, *sshPort, agent.SupervisorOptions{StateDir: *stateDir, SingboxBin: *singboxBin, RealmBin: *realmBin}); err != nil {
 		slog.Error("agent failed", "error", err)
 		os.Exit(1)
 	}

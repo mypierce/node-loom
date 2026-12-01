@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{.}} · SSH 终端 · Node-Loom</title>
+  <link rel="stylesheet" href="/assets/ssh/xterm.css">
+  <link rel="stylesheet" href="/assets/ssh/terminal.css">
+  <script defer src="/assets/ssh/xterm.js"></script>
+  <script defer src="/assets/ssh/addon-fit.js"></script>
+  <script defer src="/assets/ssh/terminal.js"></script>
+</head>
+<body>
+  <header>
+    <div class="shell app-bar">
+      <a class="brand" href="/"><span aria-hidden="true"></span>Node-Loom</a>
+      <a class="secondary" href="/">探针总览</a>
+    </div>
+  </header>
+  <main class="shell workspace">
+    <div class="session-bar">
+      <div>
+        <p class="caption">SSH 终端</p>
+        <h1>{{.}}</h1>
+        <p id="status" role="status">等待连接探针</p>
+      </div>
+      <button id="disconnect" type="button" hidden>断开连接</button>
+    </div>
+    <form id="login" class="card" autocomplete="off">
+      <div class="fields">
+        <label>SSH 用户名<input id="user" type="text" maxlength="128" required placeholder="例如 root 或 ubuntu"></label>
+        <label>认证方式<select id="method"><option value="password">密码</option><option value="key">私钥</option></select></label>
+      </div>
+      <label id="password-field">密码<input id="password" type="password" maxlength="4096" required autocomplete="off"></label>
+      <div id="key-fields" hidden>
+        <label>SSH 私钥<textarea id="key" rows="4" maxlength="65536" spellcheck="false" disabled></textarea></label>
+        <label>私钥口令（可选）<input id="passphrase" type="password" maxlength="4096" autocomplete="off" disabled></label>
+      </div>
+      <div class="actions">
+        <button class="primary" type="submit" id="connect" disabled>通过探针连接</button>
+        <button type="button" id="forget" hidden>忘记已信任指纹</button>
+      </div>
+    </form>
+    <section class="card trust" id="trust" aria-labelledby="trust-title" hidden>
+      <h2 id="trust-title">核对 SSH 主机指纹</h2>
+      <p>请用节点控制台或已有的 SSH 会话核对指纹。</p>
+      <code id="fingerprint"></code>
+      <button class="primary" type="button" id="confirm">指纹一致，连接</button>
+    </section>
+    <div class="terminal-frame" id="terminal" aria-label="SSH 终端输入与输出"></div>
+  </main>
+</body>
+</html>

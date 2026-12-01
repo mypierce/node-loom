@@ -36,6 +36,7 @@ type server struct {
 	geoAttempted           map[string]bool // Guarded by topologyMu.
 	externalHTTP           *http.Client
 	syncingSources         map[string]bool // Guarded by topologyMu.
+	ssh                    sshBridge
 }
 
 func NewRouter(ctx context.Context, store *db.Store, agents *hub.Hub, secureCookie bool) (http.Handler, error) {
@@ -61,10 +62,15 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 		secureCookie: secureCookie, sessions: make(map[string]time.Time),
 		passkeyUserID: []byte(passkeyUser.Value),
 		geoAttempted:  make(map[string]bool), externalHTTP: client, syncingSources: make(map[string]bool),
+		ssh: sshBridge{pending: make(map[string]sshPending), slots: make(chan struct{}, 16)},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Index)
 	mux.HandleFunc("GET "+proto.AgentPath, s.agent)
+	mux.HandleFunc("GET "+proto.AgentSSHPath, s.agentSSH)
+	mux.HandleFunc("GET /nodes/{id}/ssh", s.requireLogin(s.sshPage))
+	mux.HandleFunc("GET /api/nodes/{id}/ssh/socket", s.requireLogin(s.browserSSH))
+	mux.HandleFunc("GET /assets/ssh/{asset}", web.SSHAsset)
 	mux.HandleFunc("POST /api/agent/enroll", s.enrollAgent)
 	mux.HandleFunc("GET /sub/{sub_token}", s.subscription)
 	mux.HandleFunc("GET /install.sh", s.installAgent)

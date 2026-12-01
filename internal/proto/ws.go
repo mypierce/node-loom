@@ -37,6 +37,7 @@ type Register struct {
 	AgentVersion   string `json:"agent_version,omitempty"`
 	AgentSHA256    string `json:"agent_sha256,omitempty"`
 	SecureUpdates  bool   `json:"secure_updates,omitempty"`
+	SSHAvailable   bool   `json:"ssh_available,omitempty"`
 }
 
 type UpdateAgent struct {

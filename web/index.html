@@ -82,8 +82,8 @@
     .action-menu summary { list-style: none; }
     .action-menu summary::-webkit-details-marker { display: none; }
     .menu-popup { position: absolute; z-index: 4; inset: calc(100% + .375rem) 0 auto auto; display: grid; min-width: 9.5rem; padding: .25rem; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); box-shadow: 0 10px 28px #24395d24; }
-    .menu-popup button { min-height: 40px; padding: .4rem .65rem; border-radius: 6px; text-align: start; white-space: nowrap; cursor: pointer; }
-    .menu-popup button:hover { background: var(--hover); }
+    .menu-popup :is(button, a) { display: flex; align-items: center; min-height: 40px; padding: .4rem .65rem; border-radius: 6px; text-align: start; white-space: nowrap; cursor: pointer; }
+    .menu-popup :is(button, a):hover { background: var(--hover); }
     .menu-popup button:disabled { opacity: .55; cursor: not-allowed; }
     .filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; }
     .filter-card { display: grid; gap: .15rem; min-width: 0; padding: .7rem 1rem; text-align: start; cursor: pointer; }
@@ -249,6 +249,10 @@
                   <details class="action-menu" @click.outside="$el.open = false" @keydown.escape.stop="closeActionMenu($el)">
                     <summary class="button small" :aria-label="node.name + ' 的更多操作'">更多 <span aria-hidden="true">⌄</span></summary>
                     <div class="menu-popup" @click="closeActionMenu($el.parentElement)">
+                      <a x-show="node.online && node.agent?.ssh_available" :href="'/nodes/' + encodeURIComponent(node.id) + '/ssh'"
+                         target="_blank" rel="noopener">SSH 终端</a>
+                      <button x-show="!node.online || !node.agent?.ssh_available" type="button" disabled
+                              title="需要在线且已启用 SSH 的新版探针">SSH 终端</button>
                       <button type="button" :disabled="busy" @click="access(node, 'install')">安装命令</button>
                       <button type="button" :disabled="busy" @click="access(node)">手动接入</button>
                       <button type="button" :disabled="busy" @click="edit(node)">编辑主机</button>

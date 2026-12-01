@@ -53,10 +53,31 @@ func (h *Hub) ConfigChanged(ids ...string) {
 	}
 }
 
-// PushConfigs serializes configuration pushes and update retries on the
-// connection. The buffered wakeup coalesces configuration changes.
+// RequestSSH queues an SSH session on the node's current control connection.
+func (h *Hub) RequestSSH(id string, request proto.OpenSSH) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	state := h.nodes[id]
+	if state.conn == nil || time.Since(state.lastSeen) >= proto.AgentTimeout {
+		return false
+	}
+	select {
+	case state.sshRequests <- request:
+		return true
+	default:
+		return false
+	}
+}
+
+// PushConfigs serializes configuration pushes, update retries, and SSH requests.
 func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, changes <-chan struct{},
 	compile func(context.Context) (proto.ApplyConfig, error), updateRetry <-chan time.Time, sendUpdate func()) {
+	h.mu.RLock()
+	state := h.nodes[id]
+	h.mu.RUnlock()
+	if state.conn != conn {
+		return
+	}
 	var handledRevision uint64
 	for ctx.Err() == nil {
 		select {
@@ -64,6 +85,11 @@ func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, 
 			return
 		case <-updateRetry:
 			sendUpdate()
+			continue
+		case open := <-state.sshRequests:
+			if !writeControlData(conn, proto.Message[proto.OpenSSH]{Type: proto.TypeOpenSSH, Data: open}) {
+				return
+			}
 			continue
 		case <-changes:
 		}
@@ -94,15 +120,18 @@ func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, 
 			continue
 		}
 		message := proto.Message[proto.ApplyConfig]{Type: proto.TypeApplyConfig, Data: config}
-		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			conn.Close()
-			return
-		}
-		if err := conn.WriteJSON(message); err != nil {
-			conn.Close()
+		if !writeControlData(conn, message) {
 			return
 		}
 	}
+}
+
+func writeControlData(conn *websocket.Conn, message any) bool {
+	if conn.SetWriteDeadline(time.Now().Add(5*time.Second)) == nil && conn.WriteJSON(message) == nil {
+		return true
+	}
+	conn.Close()
+	return false
 }
 
 func (h *Hub) recordConfig(id string, conn *websocket.Conn, revision uint64, version string, err error) bool {

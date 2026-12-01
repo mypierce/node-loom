@@ -28,7 +28,7 @@ const (
 	maxBackoff     = 30 * time.Second
 )
 
-func Run(ctx context.Context, server, token, name string, allowInsecure bool, options SupervisorOptions) error {
+func Run(ctx context.Context, server, token, name string, allowInsecure bool, sshPort int, options SupervisorOptions) error {
 	endpoint, panel, err := agentEndpoint(server)
 	if err != nil {
 		return err
@@ -38,6 +38,13 @@ func Run(ctx context.Context, server, token, name string, allowInsecure bool, op
 	}
 	if strings.TrimSpace(token) == "" {
 		return errors.New("--token is required")
+	}
+	if sshPort < 0 || sshPort > 65535 {
+		return errors.New("--ssh-port must be between 0 and 65535")
+	}
+	var terminal sshAccess
+	if sshPort > 0 && strings.HasPrefix(endpoint, "wss://") {
+		terminal = sshAccess{endpoint: endpoint, token: token, port: sshPort, slots: make(chan struct{}, 4)}
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -59,7 +66,7 @@ func Run(ctx context.Context, server, token, name string, allowInsecure bool, op
 	backoff := initialBackoff
 	var samples collector
 	for ctx.Err() == nil {
-		healthy, err := connect(ctx, endpoint, panel, token, name, &samples, supervisor)
+		healthy, err := connect(ctx, endpoint, panel, token, name, &samples, supervisor, terminal)
 		if ctx.Err() != nil {
 			break
 		}
@@ -113,7 +120,7 @@ func agentEndpoint(server string) (string, string, error) {
 	return endpoint.String(), net.JoinHostPort(endpoint.Hostname(), port), nil
 }
 
-func connect(ctx context.Context, endpoint, panel, token, name string, samples *collector, supervisor *Supervisor) (bool, error) {
+func connect(ctx context.Context, endpoint, panel, token, name string, samples *collector, supervisor *Supervisor, terminal sshAccess) (bool, error) {
 	headers := http.Header{"Authorization": {"Bearer " + token}}
 	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 5 * time.Second}
 	conn, response, err := dialer.DialContext(ctx, endpoint, headers)
@@ -135,6 +142,7 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 		AgentVersion:  version.Current(),
 		AgentSHA256:   currentExecutableSHA256(),
 		SecureUpdates: strings.HasPrefix(endpoint, "wss://"),
+		SSHAvailable:  terminal.port > 0,
 	}
 	if err := writeMessage(conn, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: registration}); err != nil {
 		return false, err
@@ -147,7 +155,7 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	var updateError atomic.Pointer[string]
 	go func() {
 		defer close(readDone)
-		readErr <- readConfigs(readCtx, endpoint, conn, supervisor, acks, &updateError)
+		readErr <- readConfigs(readCtx, endpoint, conn, supervisor, acks, &updateError, terminal)
 	}()
 	defer func() {
 		cancelRead()
@@ -187,7 +195,7 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 }
 
 func readConfigs(ctx context.Context, endpoint string, conn *websocket.Conn, supervisor *Supervisor, acks chan<- proto.ApplyAck,
-	updateError *atomic.Pointer[string]) error {
+	updateError *atomic.Pointer[string], terminal sshAccess) error {
 	for ctx.Err() == nil {
 		var message proto.Message[json.RawMessage]
 		if err := conn.ReadJSON(&message); err != nil {
@@ -224,6 +232,11 @@ func readConfigs(ctx context.Context, endpoint string, conn *websocket.Conn, sup
 				slog.Error("agent self-update failed", "version", update.Version, "error", err)
 				message := err.Error()
 				updateError.Store(&message)
+			}
+		case proto.TypeOpenSSH:
+			var open proto.OpenSSH
+			if err := json.Unmarshal(message.Data, &open); err == nil {
+				terminal.open(ctx, open.ID)
 			}
 		}
 	}

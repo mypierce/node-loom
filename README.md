@@ -44,7 +44,7 @@ services:
 
 1. **Public Hostname 指向**：`HTTP` -> `http://<你的Docker宿主机内网IP>:9420`（需确保域名已开启 WebSockets，Cloudflare 默认开启）。
 2. **配置 HTTPS 外部访问地址**。进入 **「订阅中心」**，将 **「面板外部访问地址 (`panel_external_url`)」** 填写为 `https://你的域名` 并保存。新安装命令只走 HTTPS，新 Agent 默认通过 WSS 连接。
-3. **Cloudflare Access 放行提醒**：如域名启用了 Cloudflare Access 门禁，请务必放行 `/ws/agent`、`/api/agent/enroll`、`/install.sh`、`/dl/*` 与 `/sub/*`。
+3. **Cloudflare Access 放行提醒**：如域名启用了 Cloudflare Access 门禁，请务必放行 `/ws/agent`、`/ws/agent/ssh`、`/api/agent/enroll`、`/install.sh`、`/dl/*` 与 `/sub/*`。
 
 ---
 
@@ -52,6 +52,12 @@ services:
 
 - 更新面板后，对每台旧探针打开已有节点的「安装命令」，在节点上运行新生成的 HTTPS 命令。此操作沿用节点的现有令牌和配置。从新版探针开始，自动更新要求 WSS 控制连接，并通过同源 HTTPS 下载及校验 SHA256。仅用于可信本地测试的明文连接可显式传入 `--allow-insecure`。
 - 面板签发的自签 Hysteria2 / Trojan 证书会随链路配置推送；Mihomo 订阅会携带证书指纹。原来通过 URI 导入的自签节点请改为重新导入 Clash / Mihomo 配置，或为入站换用客户端信任的 CA 证书，并设置与证书匹配的 SNI。更换自签证书后请刷新订阅。
+
+## 通过探针使用 SSH 终端
+
+通过 HTTPS 登录面板，在在线节点的「更多」菜单中打开「SSH 终端」。探针通过 WSS 回连面板，并把 SSH 字节转发到所在主机的回环端口。面板与节点的 SSH 服务执行标准握手和认证。首次连接时，通过已有的可信连接核对主机指纹。浏览器只保存已确认的主机指纹，密码和私钥仅用于当前会话。
+
+探针默认连接本机端口 22。使用自定义 SSH 端口时，在 Agent 服务环境中设置 `NODELOOM_SSH_PORT` 并重启服务。设为 `0` 可关闭该节点的网页终端。
 
 ## 本地编译与测试
 

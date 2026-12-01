@@ -20,19 +20,27 @@ import (
 
 var agentUpgrader = websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
 
-func (s *server) agent(w http.ResponseWriter, r *http.Request) {
+func (s *server) agentNode(w http.ResponseWriter, r *http.Request) (db.Node, bool) {
 	auth := strings.Fields(r.Header.Get("Authorization"))
 	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") {
 		writeError(w, http.StatusUnauthorized, "node token required")
-		return
+		return db.Node{}, false
 	}
 	node, err := s.store.NodeByToken(r.Context(), auth[1])
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "invalid node token")
-		return
+		return db.Node{}, false
 	}
 	if err != nil {
 		handleDBError(w, err)
+		return db.Node{}, false
+	}
+	return node, true
+}
+
+func (s *server) agent(w http.ResponseWriter, r *http.Request) {
+	node, ok := s.agentNode(w, r)
+	if !ok {
 		return
 	}
 	conn, err := agentUpgrader.Upgrade(w, r, nil)
