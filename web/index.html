@@ -3,97 +3,186 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light">
   <title>探针总览 · Node-Loom</title>
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #101414;
-      --panel: #171d1d;
-      --hover: #222c2a;
-      --line: #303b38;
-      --text: #e8efec;
-      --muted: #a0b2ac;
-      --accent: #81dfbc;
-      --alert: #f2a598;
+      color-scheme: light;
+      --bg: #f2f6fc;
+      --panel: #fff;
+      --surface: #f7f9fd;
+      --hover: #edf2ff;
+      --line: #dce5f2;
+      --text: #172640;
+      --muted: #526580;
+      --accent: #2854d5;
+      --accent-tint: #eaf0ff;
+      --success: #08775b;
+      --success-tint: #e6f7ee;
+      --warning: #8a5108;
+      --warning-tint: #fff1d9;
+      --alert: #ac2946;
+      --alert-tint: #ffedf1;
+      --shadow: 0 2px 4px #233d6b08;
     }
     [x-cloak] { display: none !important; }
     body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
     h1, h2, p { margin: 0; text-wrap: pretty; }
-    header { border-bottom: 1px solid var(--line); }
-    .shell { max-width: 1320px; margin-inline: auto; padding-inline: clamp(1rem, 4vw, 3rem); }
-    .brand-mark { width: 1rem; height: 1rem; border: 2px solid var(--accent); border-radius: 4px; box-shadow: inset 0 0 0 3px var(--bg); background: var(--accent); }
+    header { background: var(--panel); border-bottom: 1px solid var(--line); }
+    .shell { max-width: 1320px; margin-inline: auto; padding-inline: clamp(1rem, 3vw, 2.5rem); }
+    .app-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 2rem; min-height: 68px; }
+    .brand { display: flex; align-items: center; gap: .65rem; font-weight: 750; white-space: nowrap; }
+    .brand-mark { width: 1.75rem; height: 1.75rem; border: 2px solid var(--accent); border-radius: 8px; box-shadow: inset 0 0 0 4px var(--panel); background: var(--accent); }
+    .app-nav { display: flex; align-self: stretch; gap: .35rem; }
+    .app-nav button { position: relative; min-height: 44px; padding: 0 .8rem; color: var(--muted); font: inherit; font-size: .875rem; font-weight: 650; cursor: pointer; white-space: nowrap; }
+    .app-nav button:hover { color: var(--accent); }
+    .app-nav button[aria-pressed="true"] { color: var(--accent); background: var(--surface); }
+    .app-nav button[aria-pressed="true"]::after { content: ''; position: absolute; inset: auto .7rem 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--accent); }
+    .app-account { grid-column: 3; }
     .mono, .reading { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
     .muted { color: var(--muted); }
-    .online { color: var(--accent); }
+    .online { color: var(--success); }
     .danger { color: var(--alert); }
-    .headline { font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.2; font-weight: 650; }
-    .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.9rem; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
+    .warning { color: var(--warning); }
+    .headline { font-size: clamp(1.75rem, 3.5vw, 2.35rem); line-height: 1.2; font-weight: 750; letter-spacing: -.035em; }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.85rem; background: var(--panel); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
     .button:hover { background: var(--hover); }
-    .button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 650; }
-    .button[aria-pressed="true"] { background: var(--hover); color: var(--accent); border-color: var(--accent); }
+    .button.primary { background: var(--accent); color: white; border-color: var(--accent); font-weight: 650; }
     .button.primary:hover { filter: brightness(.92); }
     .button.danger { color: var(--alert); }
-    .button:disabled { opacity: .55; cursor: wait; }
-    .button:focus-visible, .field:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-    .summary { border-block: 1px solid var(--line); }
-    .summary > div + div { border-left: 1px solid var(--line); }
-    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
-    .empty { border: 1px dashed var(--line); border-radius: 12px; }
-    .badge { border: 1px solid var(--line); border-radius: 5px; padding: 0.1rem 0.45rem; overflow-wrap: anywhere; }
-    .badge.nat { border-color: #8a6c34; color: #f3c677; }
-    .dot { display: inline-block; width: .5rem; height: .5rem; background: currentColor; border-radius: 50%; }
+    .button.small { min-height: 36px; padding: .35rem .65rem; font-size: .8125rem; }
+    .button.soft { background: var(--accent-tint); border-color: transparent; color: var(--accent); }
+    .button.soft:hover { background: #dfe9ff; }
+    .button:disabled { opacity: .55; cursor: not-allowed; }
+    :where(.button, .field, .filter-card, .app-nav button, .menu-popup button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-width: 0; box-shadow: var(--shadow); }
+    .empty { border: 1px dashed #b7c7e1; border-radius: 12px; background: var(--surface); }
+    .badge { display: inline-block; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: .08rem .42rem; overflow-wrap: anywhere; }
+    .badge.nat { border-color: transparent; color: var(--warning); background: var(--warning-tint); }
+    .dot { display: inline-block; flex: none; width: .44rem; height: .44rem; background: currentColor; border-radius: 50%; }
+    .status { display: inline-flex; align-items: center; gap: .375rem; border-radius: 5px; padding: .18rem .48rem; background: #eff3f8; color: var(--muted); font-size: .75rem; font-weight: 650; }
+    .status.online { background: var(--success-tint); color: var(--success); }
+    .status.warning { background: var(--warning-tint); color: var(--warning); }
+    .status.danger { background: var(--alert-tint); color: var(--alert); }
     .rule { border-top: 1px solid var(--line); }
     .reading { font-size: .83rem; }
     .wrap { overflow-wrap: anywhere; }
-    progress { width: 100%; height: 4px; display: block; accent-color: var(--accent); }
-    dialog { position: fixed; inset: 0; margin: auto; padding: 1.5rem; max-height: calc(100% - 2rem); width: min(29rem, calc(100% - 2rem)); overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 80px #0008; }
-    dialog::backdrop { background: #070909b8; }
-    .field { background: var(--bg); color: var(--text); display: block; width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: .55rem .7rem; margin-top: .35rem; min-height: 44px; font: inherit; }
-    .sync-error { position: relative; }
-    .sync-error summary { cursor: pointer; }
-    .sync-popover { position: absolute; z-index: 2; inset-inline-end: 0; top: calc(100% + .5rem); width: min(20rem, calc(100vw - 3.5rem)); max-height: 14rem; overflow: auto; padding: .75rem; white-space: pre-wrap; box-shadow: 0 8px 24px #0008; }
+    progress { width: 100%; height: 4px; display: block; appearance: none; overflow: hidden; border: 0; border-radius: 9px; background: var(--line); }
+    progress::-webkit-progress-bar { background: var(--line); }
+    progress::-webkit-progress-value { background: var(--accent); }
+    progress::-moz-progress-bar { background: var(--accent); }
+    dialog { position: fixed; inset: 0; margin: auto; padding: clamp(1rem, 3vw, 1.5rem); max-height: calc(100% - 2rem); width: min(29rem, calc(100% - 2rem)); overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 20px 80px #24395d38; }
+    dialog::backdrop { background: #162a4d60; }
+    .field { background: var(--panel); color: var(--text); display: block; width: 100%; border: 1px solid #bbcbe1; border-radius: 8px; padding: .55rem .7rem; margin-top: .35rem; min-height: 44px; font: inherit; font-weight: 400; }
+    .field[readonly] { background: var(--surface); }
+    input[type="checkbox"] { accent-color: var(--accent); }
+    .action-menu { position: relative; flex: none; }
+    .action-menu summary { list-style: none; }
+    .action-menu summary::-webkit-details-marker { display: none; }
+    .menu-popup { position: absolute; z-index: 4; inset: calc(100% + .375rem) 0 auto auto; display: grid; min-width: 9.5rem; padding: .25rem; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); box-shadow: 0 10px 28px #24395d24; }
+    .menu-popup button { min-height: 40px; padding: .4rem .65rem; border-radius: 6px; text-align: start; white-space: nowrap; cursor: pointer; }
+    .menu-popup button:hover { background: var(--hover); }
+    .menu-popup button:disabled { opacity: .55; cursor: not-allowed; }
+    .filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; }
+    .filter-card { display: grid; gap: .15rem; min-width: 0; padding: .7rem 1rem; text-align: start; cursor: pointer; }
+    .filter-card:hover { border-color: #9eb4ef; }
+    .filter-card[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-tint); }
+    .filter-card span:last-child { font-size: clamp(1.2rem, 2.2vw, 1.65rem); font-weight: 700; line-height: 1.2; }
+    .list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem 1rem; }
+    .list-toolbar .field { width: min(23rem, 100%); margin: 0; }
+    .node-columns { display: grid; grid-template-columns: minmax(0, 2.25fr) minmax(5.75rem, .85fr) minmax(6.5rem, 1fr) minmax(5.25rem, .75fr) 12.75rem; align-items: center; gap: .75rem; padding: .7rem 1rem; }
+    .list-head { background: var(--surface); color: var(--muted); font-size: .75rem; font-weight: 650; }
+    .node-row { border-top: 1px solid var(--line); }
+    .node-row:last-child { border-radius: 0 0 12px 12px; }
+    .node-row:hover { background: #fafcff; }
+    .node-latency-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .35rem; }
+    .node-detail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 1.5rem; margin: 0 1rem .85rem; padding: .85rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    .detail-readings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; }
     .services-dialog { width: min(43rem, calc(100% - 2rem)); }
     .route-path { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .75rem; }
+    .route-path-box { padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    .route-columns { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(15rem, 2fr) minmax(8rem, .85fr) auto; align-items: center; gap: 1rem; }
+    .route-form-step { padding: .65rem .85rem .85rem; border: 1px solid var(--line); border-radius: 9px; }
+    .route-form-step legend { margin-inline-start: -.15rem; padding-inline: .25rem; font-weight: 700; }
     .field.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .85rem; }
     .subscription-table th, .subscription-table td { padding: .75rem 1rem; text-align: left; vertical-align: top; }
+    .subscription-table thead { background: var(--surface); }
     .subscription-table tbody tr { border-top: 1px solid var(--line); }
+    @media (max-width: 56rem) {
+      .node-columns { grid-template-columns: minmax(0, 1fr) auto; gap: .375rem .65rem; }
+      .node-columns.list-head { display: none; }
+      .node-identity { grid-column: 1; }
+      .node-connection { grid-column: 2; justify-self: end; }
+      .node-sync { grid-column: 1; grid-row: 2; }
+      .node-latency { grid-column: 1; grid-row: 3; }
+      .node-latency-label { position: static; width: auto; height: auto; clip-path: none; }
+      .node-columns > .row-actions { grid-column: 2; grid-row: 2 / span 2; }
+      .route-columns { grid-template-columns: minmax(0, 1fr) auto; gap: .65rem; }
+      .route-columns > :first-child { grid-column: 1 / -1; }
+      .route-columns > .route-path { grid-column: 1 / -1; grid-row: 2; }
+      .route-columns > .row-actions { grid-column: 2; grid-row: 3; }
+      .route-state { grid-column: 1; grid-row: 3; }
+    }
+    @media (max-width: 44rem) {
+      .app-bar { grid-template-columns: minmax(0, 1fr) auto; column-gap: .5rem; padding-block-start: .45rem; }
+      .app-account { grid-column: 2; grid-row: 1; }
+      .app-nav { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .125rem; margin-top: .35rem; }
+      .app-nav button { padding: 0 .15rem; }
+      .filter-grid { gap: .375rem; }
+      .filter-card { padding: .55rem .5rem; }
+      .node-detail { grid-template-columns: minmax(0, 1fr); }
+      .list-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: .6rem .65rem; }
+      .node-columns { padding-inline: .65rem; }
+      .node-columns .row-actions { gap: .2rem; }
+      .row-actions .button.small { min-height: 40px; padding-inline: .45rem; }
+      .route-path { gap: .45rem; }
+    }
+    @media (max-width: 23rem) {
+      .node-columns > .row-actions { grid-column: 1 / -1; grid-row: 4; justify-content: flex-start; }
+      .route-columns > .row-actions { grid-column: 1 / -1; grid-row: 4; justify-content: flex-start; }
+    }
   </style>
 </head>
 <body x-data="dashboard">
   <header>
-    <div class="shell flex min-h-17 items-center justify-between gap-4">
-      <div class="flex items-center gap-3">
+    <div class="shell app-bar">
+      <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
-        <span class="mono font-semibold tracking-tight">Node-Loom</span>
+        <span>Node-Loom</span>
       </div>
-      <div x-cloak class="flex flex-wrap justify-end gap-2">
-        <button class="button" type="button" x-show="auth" :disabled="busy" @click="openPasskeys">Passkey 管理</button>
-        <button class="button" type="button" x-show="auth" :disabled="busy" @click="logout">退出登录</button>
-        <button class="button" type="button" x-show="ready && !auth" @click="show('login')">登录</button>
+      <nav x-cloak x-show="auth" class="app-nav" aria-label="面板视图">
+        <button type="button" :aria-pressed="view === 'nodes'" @click="switchView('nodes')">探针总览</button>
+        <button type="button" :aria-pressed="view === 'routes'" @click="switchView('routes')">链路编排</button>
+        <button type="button" :aria-pressed="view === 'external'" @click="switchView('external')">外部资源</button>
+        <button type="button" :aria-pressed="view === 'subscriptions'" @click="switchView('subscriptions')">订阅中心</button>
+      </nav>
+      <div x-cloak class="app-account flex justify-end">
+        <details x-show="auth" class="action-menu" @click.outside="$el.open = false" @keydown.escape.stop="closeActionMenu($el)">
+          <summary class="button small">账户 <span aria-hidden="true">⌄</span></summary>
+          <div class="menu-popup" @click="closeActionMenu($el.parentElement)">
+            <button type="button" :disabled="busy" @click="openPasskeys">Passkey 管理</button>
+            <button class="danger" type="button" :disabled="busy" @click="logout">退出登录</button>
+          </div>
+        </details>
+        <button class="button primary small" type="button" x-show="ready && !auth" @click="show('login')">登录</button>
       </div>
     </div>
   </header>
 
-  <main class="shell py-8 sm:py-11">
-    <nav x-cloak x-show="auth" class="mb-6 flex flex-wrap gap-2" aria-label="面板视图">
-      <button type="button" class="button" :aria-pressed="view === 'nodes'" @click="switchView('nodes')">探针总览</button>
-      <button type="button" class="button" :aria-pressed="view === 'routes'" @click="switchView('routes')">链路编排</button>
-      <button type="button" class="button" :aria-pressed="view === 'external'" @click="switchView('external')">外部资源</button>
-      <button type="button" class="button" :aria-pressed="view === 'subscriptions'" @click="switchView('subscriptions')">订阅中心</button>
-    </nav>
+  <main class="shell py-6 sm:py-8">
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
         <h1 class="headline" x-text="viewTitles[view]">探针总览</h1>
-        <p class="muted mt-2" x-cloak x-show="auth && view !== 'subscriptions'">每 2 秒刷新<span x-show="updatedAt" x-text="updatedAt ? ' · 更新于 ' + updatedAt : ''"></span></p>
+        <p class="muted mt-2 text-sm" x-cloak x-show="auth && updatedAt && view !== 'subscriptions'" x-text="'更新于 ' + updatedAt"></p>
       </div>
       <div x-cloak x-show="auth && view === 'nodes'" class="flex flex-wrap gap-2">
         <button class="button" type="button" :disabled="busy" @click="edit()">新增主机</button>
-        <button class="button primary" type="button" :disabled="busy" @click="openEnroll()">一键接入新主机</button>
+        <button class="button primary" type="button" :disabled="busy" @click="openEnroll()"><span aria-hidden="true">+</span> 一键接入新主机</button>
       </div>
-      <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || (!nodes.length && !externalNodes.length)" @click="editRoute()">新增链路</button>
+      <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || (!nodes.length && !externalNodes.length)" @click="editRoute()"><span aria-hidden="true">+</span> 新增链路</button>
       <div x-cloak x-show="auth && view === 'external'" class="flex flex-wrap gap-2">
         <button class="button" type="button" :disabled="busy" @click="addExternalSource">添加订阅源</button>
         <button class="button primary" type="button" :disabled="busy" @click="openExternalImport">批量导入单节点</button>
@@ -103,133 +192,161 @@
     <p class="muted mt-8" x-show="!ready" role="status">正在连接面板…</p>
     <p x-cloak x-show="pageError" x-text="pageError" class="danger mt-5" role="alert"></p>
 
-    <div x-cloak x-show="auth && view === 'nodes'">
-      <dl class="summary mt-7 grid grid-cols-3">
-        <div class="py-3.5"><dt class="muted text-sm">全部主机</dt><dd class="mono mt-1 text-2xl" x-text="nodes.length"></dd></div>
-        <div class="px-4 py-3.5 sm:px-6"><dt class="muted text-sm">在线</dt><dd class="mono online mt-1 text-2xl" x-text="onlineCount"></dd></div>
-        <div class="px-4 py-3.5 sm:px-6"><dt class="muted text-sm">离线</dt><dd class="mono mt-1 text-2xl" x-text="nodes.length - onlineCount"></dd></div>
-      </dl>
-      <div x-show="!nodes.length" class="empty mt-6 py-12 px-4 text-center">
-        <p class="font-semibold">尚未添加主机</p>
-        <p class="muted mt-2">在主机上运行一键接入命令，探针上线后会显示在这里。</p>
+    <section x-cloak x-show="auth && view === 'nodes'" class="mt-5 space-y-4" aria-label="主机">
+      <div class="filter-grid" role="group" aria-label="按主机状态筛选">
+        <template x-for="filter in nodeFilters" :key="filter.id">
+          <button class="filter-card card" type="button" :aria-pressed="nodeFilter === filter.id" @click="nodeFilter = filter.id">
+            <span class="muted text-xs" x-text="filter.label"></span>
+            <span class="mono" :class="filter.tone" x-text="filter.count"></span>
+          </button>
+        </template>
       </div>
 
-      <section x-show="nodes.length" class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="主机">
-        <template x-for="node in nodes" :key="node.id">
-          <article class="card flex flex-col gap-4 p-4 sm:p-5">
-            <div class="flex items-start justify-between gap-3">
-              <div class="min-w-0">
-                <h2 class="wrap text-lg font-semibold" x-text="node.name"></h2>
-                <div class="muted mt-2 flex flex-wrap items-center gap-2 text-xs">
-                  <span class="badge" x-text="roleLabel(node.role)"></span>
-                  <span class="badge nat" x-show="node.is_nat" :title="natDetail(node)">NAT</span>
-                  <span class="badge" x-show="node.country_code || node.isp" :title="node.country || ''" x-text="geoLabel(node)"></span>
-                  <span class="wrap" x-show="node.region" x-text="node.region"></span>
-                  <span class="mono" x-show="node.arch" x-text="node.arch"></span>
-                  <span class="badge mono" x-show="node.agent_version" :title="node.agent_update_available ? '检测到新版本，等待自动更新' : 'Agent 版本'" x-text="'Agent ' + node.agent_version + (node.agent_update_available ? ' ↻' : '')"></span>
+      <div x-show="!nodes.length" class="empty px-4 py-10 text-center">
+        <p class="font-semibold">尚未添加主机</p>
+        <p class="muted mt-2 text-sm">复制一键接入命令，在 Linux 主机上运行。</p>
+      </div>
+
+      <div x-show="nodes.length" class="card">
+        <div class="list-toolbar">
+          <input x-model="nodeQuery" type="search" class="field" aria-label="搜索主机" placeholder="搜索主机名、IP 或标签">
+          <p class="muted text-xs whitespace-nowrap" x-text="filteredNodes.length + ' 台主机'" role="status"></p>
+        </div>
+        <div class="node-columns list-head" aria-hidden="true">
+          <span>主机</span><span>连接</span><span>配置同步</span><span>面板延迟</span><span class="text-right">操作</span>
+        </div>
+        <p x-show="!filteredNodes.length" class="rule muted p-5 text-center text-sm">没有符合条件的主机。</p>
+        <ul>
+          <template x-for="node in filteredNodes" :key="node.id">
+            <li class="node-row">
+              <div class="node-columns">
+                <div class="node-identity min-w-0">
+                  <h2 class="wrap font-semibold" x-text="node.name"></h2>
+                  <div class="muted mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                    <span class="badge" x-text="roleLabel(node.role)"></span>
+                    <span class="badge nat" x-show="node.is_nat" :title="natDetail(node)">NAT</span>
+                    <span class="wrap" x-show="node.region" x-text="node.region"></span>
+                  </div>
+                </div>
+                <div class="node-connection">
+                  <span class="status" :class="node.online && 'online'">
+                    <i class="dot" aria-hidden="true"></i><span x-text="node.online ? '在线' : '离线'"></span>
+                  </span>
+                </div>
+                <div class="node-sync text-xs font-semibold"
+                     :class="node.sync_status === 'error' ? 'danger' : node.sync_status === 'synced' ? 'online' : 'muted'"
+                     :title="node.sync_version || ''" x-text="syncLabel(node)"></div>
+                <div class="node-latency muted text-xs">
+                  <span class="node-latency-label">面板延迟</span>
+                  <span class="mono" x-text="node.online && node.metrics?.pings?.panel != null ? node.metrics.pings.panel.toFixed(1) + ' ms' : '—'"></span>
+                </div>
+                <div class="row-actions">
+                  <button class="button small" type="button" :aria-controls="'node-detail-' + node.id"
+                          :aria-expanded="expandedNodeID === node.id" @click="expandedNodeID = expandedNodeID === node.id ? '' : node.id"
+                          x-text="expandedNodeID === node.id ? '收起' : '详情'"></button>
+                  <button class="button small soft" type="button" :disabled="busy" @click="openServices(node)">节点服务</button>
+                  <details class="action-menu" @click.outside="$el.open = false" @keydown.escape.stop="closeActionMenu($el)">
+                    <summary class="button small" :aria-label="node.name + ' 的更多操作'">更多 <span aria-hidden="true">⌄</span></summary>
+                    <div class="menu-popup" @click="closeActionMenu($el.parentElement)">
+                      <button type="button" :disabled="busy" @click="access(node, 'install')">安装命令</button>
+                      <button type="button" :disabled="busy" @click="access(node)">手动接入</button>
+                      <button type="button" :disabled="busy" @click="edit(node)">编辑主机</button>
+                      <button class="danger" type="button" :disabled="busy" @click="confirmRemoval(node)">删除主机</button>
+                    </div>
+                  </details>
                 </div>
               </div>
-              <div class="flex shrink-0 flex-col items-end gap-2">
-                <span class="flex items-center gap-2 text-sm" :class="node.online ? 'online' : 'muted'">
-                  <i class="dot" aria-hidden="true"></i><span x-text="node.online ? '在线' : '离线'"></span>
-                </span>
-                <span x-show="node.sync_status !== 'error'" class="text-xs"
-                      :class="node.sync_status === 'synced' ? 'online' : 'muted'"
-                      :title="node.sync_version || ''" x-text="syncLabel(node)"></span>
-                <details x-show="node.sync_status === 'error'" class="sync-error text-xs danger">
-                  <summary x-text="syncLabel(node)"></summary>
-                  <p class="sync-popover card wrap text-left" x-text="node.sync_error"></p>
-                </details>
-              </div>
-            </div>
 
-            <p class="muted wrap text-sm" x-show="node.tags" x-text="node.tags"></p>
-            <p class="mono muted wrap text-xs" x-show="address(node)" x-text="address(node)"></p>
-
-            <div class="rule pt-4" x-show="node.online && node.metrics">
-              <div class="grid grid-cols-3 gap-3">
-                <template x-for="reading in readings(node.metrics)" :key="reading.label">
-                  <div>
-                    <div class="muted text-xs" x-text="reading.label"></div>
-                    <div class="reading mt-1" x-text="reading.text"></div>
-                    <progress class="mt-2" :aria-label="reading.label" :value="reading.value" max="100"></progress>
-                    <div class="muted wrap mt-1 text-xs" x-show="reading.detail" x-text="reading.detail"></div>
+              <div class="node-detail" :id="'node-detail-' + node.id" x-show="expandedNodeID === node.id">
+                <div class="space-y-2">
+                  <h3 class="font-semibold text-sm">连接信息</h3>
+                  <p class="mono muted wrap text-xs" x-text="address(node) || '暂无可用地址'"></p>
+                  <p class="muted wrap text-xs" x-show="nodeGeoLabel(node)" x-text="nodeGeoLabel(node)"></p>
+                  <p class="muted wrap text-xs" x-show="node.tags" x-text="node.tags"></p>
+                  <p class="mono muted wrap text-xs" x-show="node.arch || node.agent_version"
+                     x-text="[node.arch, node.agent_version ? 'Agent ' + node.agent_version : ''].filter(Boolean).join(' · ')"></p>
+                  <p class="warning text-xs" x-show="node.agent_update_available">检测到新版本，等待自动更新</p>
+                  <p class="muted text-xs" x-show="node.last_seen" x-text="'最后上报 ' + dateTime(node.last_seen)"></p>
+                  <p class="danger wrap text-xs whitespace-pre-wrap" x-show="node.sync_status === 'error'" x-text="node.sync_error"></p>
+                </div>
+                <div class="space-y-2">
+                  <h3 class="font-semibold text-sm">运行指标</h3>
+                  <div class="detail-readings" x-show="node.online && node.metrics">
+                    <template x-for="reading in readings(node.metrics)" :key="reading.label">
+                      <div>
+                        <p class="muted text-xs" x-text="reading.label"></p>
+                        <p class="reading font-semibold" x-text="reading.text"></p>
+                        <progress class="mt-1" :aria-label="reading.label" :value="reading.value" max="100"></progress>
+                        <p class="muted wrap mt-1 text-xs" x-show="reading.detail" x-text="reading.detail"></p>
+                      </div>
+                    </template>
                   </div>
-                </template>
+                  <p class="muted text-xs" x-show="!node.online || !node.metrics"
+                     x-text="node.online ? '等待首条指标' : node.last_seen ? '主机离线，暂无实时指标' : '等待 Agent 接入'"></p>
+                  <dl class="detail-readings text-xs" x-show="node.online && node.metrics">
+                    <div><dt class="muted">下载速率</dt><dd class="reading" x-text="bytes(node.metrics?.rx_bps) + '/s'"></dd></div>
+                    <div><dt class="muted">上传速率</dt><dd class="reading" x-text="bytes(node.metrics?.tx_bps) + '/s'"></dd></div>
+                    <div><dt class="muted">TCP 连接</dt><dd class="reading" x-text="node.metrics?.tcp_conns"></dd></div>
+                    <div><dt class="muted">运行时长</dt><dd class="reading" x-text="uptime(node.metrics?.uptime_sec)"></dd></div>
+                  </dl>
+                  <dl class="detail-readings text-xs" x-show="node.traffic">
+                    <div><dt class="muted">累计下载</dt><dd class="reading" x-text="bytes(node.traffic?.rx_total)"></dd></div>
+                    <div><dt class="muted">累计上传</dt><dd class="reading" x-text="bytes(node.traffic?.tx_total)"></dd></div>
+                  </dl>
+                </div>
               </div>
-              <dl class="mt-4 grid grid-cols-2 gap-3 text-xs">
-                <div><dt class="muted">下载速率</dt><dd class="reading" x-text="bytes(node.metrics?.rx_bps) + '/s'"></dd></div>
-                <div><dt class="muted">上传速率</dt><dd class="reading" x-text="bytes(node.metrics?.tx_bps) + '/s'"></dd></div>
-                <div><dt class="muted">TCP 连接</dt><dd class="reading" x-text="node.metrics?.tcp_conns"></dd></div>
-                <div><dt class="muted">运行时长</dt><dd class="reading" x-text="uptime(node.metrics?.uptime_sec)"></dd></div>
-              </dl>
-              <div class="mt-3 flex flex-wrap gap-2 text-xs">
-                <span x-show="node.metrics?.pings?.panel != null" class="badge muted">
-                  面板延迟 <span class="reading" x-text="node.metrics?.pings?.panel?.toFixed(1) + ' ms'"></span>
-                </span>
-                <span class="muted" x-show="node.metrics && node.metrics.pings?.panel == null">暂无面板延迟</span>
-              </div>
-            </div>
+            </li>
+          </template>
+        </ul>
+      </div>
+    </section>
 
-            <p class="rule muted pt-4 text-sm" x-show="!node.online || !node.metrics"
-               x-text="node.online ? '等待首条指标' : node.last_seen ? '最后上报 ' + dateTime(node.last_seen) : '等待 Agent 接入'"></p>
-
-            <dl class="grid grid-cols-2 gap-3 text-xs" x-show="node.traffic">
-              <div><dt class="muted">累计下载</dt><dd class="reading" x-text="bytes(node.traffic?.rx_total)"></dd></div>
-              <div><dt class="muted">累计上传</dt><dd class="reading" x-text="bytes(node.traffic?.tx_total)"></dd></div>
-            </dl>
-            <div class="mt-auto">
-              <p x-show="node.last_seen && node.online && node.metrics" class="muted mb-3 text-xs" x-text="'最后上报 ' + dateTime(node.last_seen)"></p>
-              <div class="rule flex flex-wrap gap-2 pt-3">
-                <button class="button" type="button" :disabled="busy" @click="openServices(node)">节点服务</button>
-                <button class="button" type="button" :disabled="busy" @click="access(node, 'install')">安装命令</button>
-                <button class="button" type="button" :disabled="busy" @click="access(node)">接入</button>
-                <button class="button" type="button" :disabled="busy" @click="edit(node)">编辑</button>
-                <button class="button danger" type="button" :disabled="busy" @click="confirmRemoval(node)">删除</button>
-              </div>
-            </div>
-          </article>
-        </template>
-      </section>
-    </div>
-    <section x-cloak x-show="auth && view === 'routes'" class="mt-7" aria-label="已编排链路">
+    <section x-cloak x-show="auth && view === 'routes'" class="mt-5" aria-label="已编排链路">
       <p x-show="!routesLoaded && !pageError" class="muted" role="status">正在加载链路…</p>
-      <p x-show="routesLoaded && !routes.length" class="empty px-4 py-12 text-center muted"
-         x-text="nodes.length ? '尚未创建链路。' : '请先在探针总览添加主机。'"></p>
-      <ul class="grid gap-3">
+      <p x-show="routesLoaded && !routes.length" class="empty muted px-4 py-10 text-center"
+         x-text="nodes.length || externalNodes.length ? '尚未创建链路。' : '先添加主机或导入外部节点，即可创建链路。'"></p>
+      <ul x-show="routesLoaded" class="grid gap-3">
         <template x-for="route in routes" :key="route.id">
-          <li class="card grid items-center gap-4 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_10rem_auto]">
+          <li class="route-columns card p-3 sm:p-4">
             <div class="min-w-0">
-              <h2 class="wrap text-lg font-semibold" x-text="route.name"></h2>
-              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
+              <h2 class="wrap font-semibold" x-text="route.name"></h2>
+              <div class="mt-1 flex flex-wrap gap-1.5 text-xs">
                 <span class="badge muted" x-text="routeModes[route.mode]"></span>
                 <span class="badge" :class="route.enabled ? 'online' : 'muted'" x-text="route.enabled ? '已启用' : '已停用'"></span>
               </div>
             </div>
-            <div class="route-path">
+            <div class="route-path route-path-box">
               <div class="min-w-0">
                 <p class="muted text-xs">入口</p>
-                <p class="wrap font-semibold" x-text="routeEndpointLabel(route, 'entry')"></p>
+                <p class="wrap text-sm font-semibold" x-text="routeEndpointLabel(route, 'entry')"></p>
                 <p class="mono muted wrap text-xs" x-text="routeEndpointAddress(route, 'entry')"></p>
               </div>
               <span class="muted" aria-hidden="true">→</span>
               <div class="min-w-0">
                 <p class="muted text-xs" x-text="route.mode === 'direct' ? '出口' : '落地'"></p>
-                <p class="wrap font-semibold" x-text="route.mode === 'direct' ? '直接出网' : routeEndpointLabel(route, 'landing')"></p>
+                <p class="wrap text-sm font-semibold" x-text="route.mode === 'direct' ? '直接出网' : routeEndpointLabel(route, 'landing')"></p>
                 <p class="mono muted wrap text-xs" x-show="route.mode !== 'direct'" x-text="routeEndpointAddress(route, 'landing')"></p>
               </div>
             </div>
-            <dl x-show="route.mode !== 'direct'">
-              <dt class="muted text-xs" x-text="route.mode === 'client_chain' && route.entry_type === 'external' ? '链路状态' :
-                    '线路到落地 · ' + (route.landing_protocol === 'hy2' ? 'QUIC' : 'TCP')"></dt>
-              <dd class="reading" x-text="routeLatency(route)"
-                  :class="routeLatency(route).endsWith(' ms') ? 'online' : 'muted'"></dd>
-            </dl>
-            <div class="flex flex-wrap gap-2 lg:col-start-4">
-              <button class="button" type="button" :disabled="busy" @click="exportRoute(route)">导出链接</button>
-              <button class="button" type="button" :disabled="busy" @click="editRoute(route)">编辑</button>
-              <button class="button" type="button" :disabled="busy" @click="toggleRoute(route)" x-text="route.enabled ? '停用' : '启用'"></button>
-              <button class="button danger" type="button" :disabled="busy" @click="routeToDelete = route; show('route-remove')">删除</button>
+            <div class="route-state min-w-0 space-y-1">
+              <span class="status" :class="routeStatus(route).tone" :title="routeStatus(route).detail || ''" x-text="routeStatus(route).label"></span>
+              <details class="text-xs danger" x-show="routeStatus(route).detail">
+                <summary class="cursor-pointer">查看错误</summary>
+                <p class="wrap whitespace-pre-wrap" x-text="routeStatus(route).detail"></p>
+              </details>
+              <p class="muted text-xs" x-show="routeProbe(route)" x-text="routeProbe(route)"></p>
+            </div>
+            <div class="row-actions">
+              <button class="button small soft" type="button" :disabled="busy || !route.enabled"
+                      :title="route.enabled ? '' : '启用链路后可导出'" @click="exportRoute(route)">导出链接</button>
+              <button class="button small" type="button" :disabled="busy" @click="editRoute(route)">编辑</button>
+              <details class="action-menu" @click.outside="$el.open = false" @keydown.escape.stop="closeActionMenu($el)">
+                <summary class="button small" :aria-label="route.name + ' 的更多操作'">更多 <span aria-hidden="true">⌄</span></summary>
+                <div class="menu-popup" @click="closeActionMenu($el.parentElement)">
+                  <button type="button" :disabled="busy" @click="toggleRoute(route)" x-text="route.enabled ? '停用链路' : '启用链路'"></button>
+                  <button class="danger" type="button" :disabled="busy" @click="routeToDelete = route; show('route-remove')">删除链路</button>
+                </div>
+              </details>
             </div>
           </li>
         </template>
@@ -594,20 +711,18 @@
 
     <form x-show="mode === 'route-edit'" @submit.prevent="saveRoute" class="mt-5 space-y-4">
       <fieldset :disabled="busy" class="space-y-4">
-        <div class="grid gap-3 sm:grid-cols-2">
-          <label>链路名称
-            <input x-ref="routeName" x-model="routeDraft.name" @input="routeNameAuto = false" class="field" maxlength="120" required>
-          </label>
-          <label>模式
-            <select class="field" x-model="routeDraft.mode" @change="changeRouteMode($event.target.value)">
+        <div>
+          <label class="block font-semibold">模式
+            <select x-ref="routeMode" class="field" x-model="routeDraft.mode" @change="changeRouteMode($event.target.value)" aria-describedby="route-mode-help">
               <template x-for="[value, label] in Object.entries(routeModes)" :key="value">
                 <option :value="value" x-text="label"></option>
               </template>
             </select>
           </label>
+          <p id="route-mode-help" class="muted mt-2 text-sm" x-text="routeModeHelp[routeDraft.mode]"></p>
         </div>
-        <fieldset class="rule grid gap-3 pt-3 sm:grid-cols-2">
-          <legend class="pr-2 font-semibold">入口</legend>
+        <fieldset class="route-form-step grid gap-3 sm:grid-cols-2">
+          <legend>入口</legend>
           <label x-show="routeDraft.mode === 'relay_realm'">托管主机
             <select class="field" x-model="routeDraft.entry_node_id" @change="onRealmEntryNodeChange"
                     :required="routeDraft.mode === 'relay_realm'" :disabled="routeDraft.mode !== 'relay_realm'">
@@ -641,8 +756,8 @@
             </select>
           </label>
         </fieldset>
-        <fieldset x-show="routeDraft.mode !== 'direct'" :disabled="routeDraft.mode === 'direct'" class="rule pt-3">
-          <legend class="pr-2 font-semibold">落地</legend>
+        <fieldset x-show="routeDraft.mode !== 'direct'" :disabled="routeDraft.mode === 'direct'" class="route-form-step">
+          <legend>落地</legend>
           <label>落地端点
             <select class="field" :value="routeSelection('landing')" @change="selectRouteEndpoint('landing', $event.target.value)" required>
               <option value="" :selected="!routeSelection('landing')">选择落地端点</option>
@@ -661,9 +776,26 @@
             </select>
           </label>
         </fieldset>
+        <label class="block font-semibold">链路名称
+          <input x-model="routeDraft.name" @input="routeNameAuto = false" class="field" maxlength="120" required>
+        </label>
         <label class="flex items-center gap-2"><input x-model="routeDraft.enabled" type="checkbox">启用链路</label>
       </fieldset>
-      <button class="button primary" type="submit" :disabled="busy">保存链路</button>
+      <div class="route-path route-path-box" x-show="routeDraft.mode !== 'direct'" aria-label="链路预览">
+        <div class="min-w-0">
+          <p class="muted text-xs">入口</p>
+          <p class="wrap text-sm font-semibold" x-text="routeSideName('entry') || '选择入口'"></p>
+        </div>
+        <span class="muted" aria-hidden="true">→</span>
+        <div class="min-w-0">
+          <p class="muted text-xs">落地</p>
+          <p class="wrap text-sm font-semibold" x-text="routeSideName('landing') || '选择落地'"></p>
+        </div>
+      </div>
+      <div class="rule flex justify-end gap-2 pt-3">
+        <button class="button" type="button" :disabled="busy" @click="close">取消</button>
+        <button class="button primary" type="submit" :disabled="busy">保存链路</button>
+      </div>
     </form>
 
     <div x-show="mode === 'route-remove'" class="mt-5">
@@ -811,6 +943,7 @@
     document.addEventListener('alpine:init', () => {
       Alpine.data('dashboard', () => ({
         nodes: [], ready: false, auth: false, busy: false, mode: '', password: '',
+        nodeFilter: 'all', nodeQuery: '', expandedNodeID: '',
         pageError: '', dialogError: '', updatedAt: '', copyStatus: '', poll: null,
         target: null, setup: null, form: {}, generation: 0, refreshing: false,
         serviceNode: null, inbounds: [], servicesLoaded: false, serviceView: 'list',
@@ -821,6 +954,12 @@
         externalLinks: '', externalRole: 'landing', sourceDraft: emptyExternalSource(),
         externalStatus: '', externalPending: '', externalDeleteKind: '', externalToDelete: null,
         routeModes: { direct: '直连', relay_realm: 'Realm 透明中转', relay_singbox: 'sing-box 链式中转', client_chain: '客户端链式' },
+        routeModeHelp: {
+          direct: '客户端直接连接选定的入口端点。',
+          relay_realm: '入口主机监听指定端口，并将原始流量转发给落地端点。',
+          relay_singbox: '入口主机接收客户端连接，再通过 sing-box 连接落地端点。',
+          client_chain: '由 Clash / Mihomo 客户端通过入口连接落地端点。',
+        },
         viewTitles: { nodes: '探针总览', routes: '链路编排', external: '外部资源', subscriptions: '订阅中心' },
         settings: null, panelURLDraft: '', settingsStatus: '', subscriptionStatus: '', publishedRoutes: null,
         enrollRole: 'both',
@@ -831,7 +970,24 @@
           this.poll = setInterval(() => this.refresh(), 2000);
         },
         destroy() { clearInterval(this.poll); },
-        get onlineCount() { return this.nodes.filter(node => node.online).length; },
+        get nodeFilters() {
+          const online = this.nodes.filter(node => node.online).length;
+          return [
+            { id: 'all', label: '全部主机', count: this.nodes.length, tone: '' },
+            { id: 'online', label: '在线', count: online, tone: 'online' },
+            { id: 'offline', label: '离线', count: this.nodes.length - online, tone: 'muted' },
+            { id: 'error', label: '配置失败', count: this.nodes.filter(node => node.sync_status === 'error').length, tone: 'danger' },
+          ];
+        },
+        get filteredNodes() {
+          const query = this.nodeQuery.trim().toLowerCase();
+          return this.nodes.filter(node => {
+            if (this.nodeFilter === 'online' && !node.online || this.nodeFilter === 'offline' && node.online ||
+                this.nodeFilter === 'error' && node.sync_status !== 'error') return false;
+            return !query || [node.name, node.public_ipv4, node.public_ipv6, node.local_ipv4, node.override_host, node.tags]
+              .some(value => value?.toLowerCase().includes(query));
+          });
+        },
         get dialogTitle() {
           return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', install: '安装命令',
             remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路',
@@ -919,6 +1075,9 @@
           this.passkeys = null;
           this.passkeyName = '';
           this.nodes = [];
+          this.nodeFilter = 'all';
+          this.nodeQuery = '';
+          this.expandedNodeID = '';
           this.routes = [];
           this.routesLoaded = false;
           this.clearSubscriptions();
@@ -944,7 +1103,6 @@
             if (this.mode === 'login') this.$refs.password.focus();
             if (this.mode === 'edit') this.$refs.name.focus();
             if (this.mode === 'enroll') this.$refs.enrollRole.focus();
-            if (this.mode === 'route-edit') this.$refs.routeName.focus();
             if (this.mode === 'external-import') this.$refs.externalLinks.focus();
             if (this.mode === 'external-source') this.$refs.externalSourceName.focus();
             if (this.mode === 'passkeys' && !this.passkeyUnavailable) this.$refs.passkeyName.focus();
@@ -952,6 +1110,10 @@
         },
         close() {
           if (!this.busy) this.$refs.dialog.close();
+        },
+        closeActionMenu(menu) {
+          if (!this.$refs.dialog.open) menu.querySelector('summary').focus();
+          menu.open = false;
         },
         async action(callback, fallback) {
           if (this.busy) return;
@@ -1064,12 +1226,13 @@
         async copyEnrollCommand() {
           this.copyStatus = await this.copyField(this.$refs.enrollCommand);
         },
-        geoLabel(node) {
+        nodeGeoLabel(node) {
           const code = node.country_code || '';
           const flag = /^[A-Z]{2}$/.test(code)
             ? String.fromCodePoint(...Array.from(code, letter => 0x1F1E6 + letter.charCodeAt(0) - 65))
             : '';
-          return [[flag, code].filter(Boolean).join(' '), node.isp].filter(Boolean).join(' · ');
+          const label = [[flag, code].filter(Boolean).join(' '), node.isp].filter(Boolean).join(' · ');
+          return node.name.includes(label) ? '' : label;
         },
         edit(node = null) {
           this.target = node;
@@ -1365,7 +1528,7 @@
           this.routeToDelete = null;
           this.routeNameAuto = false;
         },
-        editRoute(route = null) {
+        async editRoute(route = null) {
           this.clearRouteDraft();
           if (route) {
             this.routeDraft = { ...route };
@@ -1373,7 +1536,7 @@
             this.routeNameAuto = true;
           }
           this.show('route-edit');
-          return this.action(async () => {
+          await this.action(async () => {
             this.routeInbounds = (await Promise.all(this.nodes.map(async node => {
               const inbounds = await this.request('/api/nodes/' + node.id + '/inbounds');
               return inbounds.map(({ id, name, protocol, listen_port, enabled, node_id }) =>
@@ -1384,6 +1547,9 @@
               this.routeNameAuto = !this.routeDraft.name || this.routeDraft.name === expected;
             }
           }, '无法加载入站选项。');
+          this.$nextTick(() => {
+            if (this.mode === 'route-edit' && !this.dialogError) this.$refs.routeMode.focus();
+          });
         },
         allowsExternalEntry(mode) { return mode === 'direct' || mode === 'client_chain'; },
         randomRealmPort(nodeID = this.routeDraft.entry_node_id) {
@@ -1537,17 +1703,33 @@
           host = host.replace(/^\[(.*)\]$/, '$1');
           return (host.includes(':') ? '[' + host + ']' : host) + ':' + port;
         },
-        routeLatency(route) {
-          if (!route.enabled) return '已停用';
-          if (!route.entry_enabled || !route.landing_enabled) return '端点已停用';
-          if (!this.routeEndpointAddress(route, 'landing')) return '等待落地地址';
-          if (route.entry_type === 'external') return '由订阅客户端建立链路';
+        routeStatus(route) {
+          if (!route.enabled) return { label: '已从订阅撤下', tone: 'muted' };
+          if (!route.entry_enabled || (route.mode !== 'direct' && !route.landing_enabled)) {
+            return { label: '端点已停用', tone: 'warning' };
+          }
+          if (!this.routeEndpointAddress(route, 'entry')) return { label: '等待入口地址', tone: 'warning' };
+          if (route.mode !== 'direct' && !this.routeEndpointAddress(route, 'landing')) {
+            return { label: '等待落地地址', tone: 'warning' };
+          }
+          if (route.mode === 'client_chain') return { label: '由客户端建立', tone: 'muted' };
+          if (route.entry_type === 'external') return { label: '由外部节点提供', tone: 'muted' };
           const node = this.nodes.find(node => node.id === route.entry_node_id);
-          if (!node?.online) return '入口 Agent 离线';
-          if (!node.sync_version || node.metrics?.ping_version !== node.sync_version) return '等待探测';
-          const latency = node.metrics.pings?.[route.id];
-          if (latency == null) return '等待探测';
-          return latency < 0 ? '探测无响应' : latency.toFixed(1) + ' ms';
+          if (!node?.online) return { label: '入口 Agent 离线', tone: 'warning' };
+          if (node.sync_status === 'error') return { label: '配置下发失败', tone: 'danger', detail: node.sync_error };
+          if (node.sync_status === 'synced') return { label: '入口配置已同步', tone: 'online' };
+          return { label: '等待配置下发', tone: 'warning' };
+        },
+        routeProbe(route) {
+          if (!route.enabled || route.mode === 'direct' || route.entry_type === 'external' ||
+              !route.entry_enabled || !route.landing_enabled || !this.routeEndpointAddress(route, 'landing')) return '';
+          const node = this.nodes.find(node => node.id === route.entry_node_id);
+          if (!node?.online) return '';
+          const latency = node.sync_version && node.metrics?.ping_version === node.sync_version
+            ? node.metrics.pings?.[route.id] : null;
+          if (latency == null) return '等待落地探测';
+          const transport = route.landing_protocol === 'hy2' ? 'QUIC' : 'TCP';
+          return '落地探测 · ' + transport + ' ' + (latency < 0 ? '无响应' : latency.toFixed(1) + ' ms');
         },
         protocolLabel(protocol) {
           return { 'vless-reality': 'VLESS + Reality', hy2: 'Hysteria2', ss2022: 'SS-2022', trojan: 'Trojan', vless: 'VLESS', ss: 'Shadowsocks', socks5: 'SOCKS5', http: 'HTTP(S)' }[protocol] || protocol;
