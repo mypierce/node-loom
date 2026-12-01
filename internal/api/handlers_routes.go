@@ -15,6 +15,15 @@ func (s *server) listRoutes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, routes)
 }
 
+func (s *server) listRouteOptions(w http.ResponseWriter, r *http.Request) {
+	options, err := s.store.ListRouteEndpoints(r.Context())
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, options)
+}
+
 func readRoute(w http.ResponseWriter, r *http.Request) (db.RouteFields, bool) {
 	fields := db.RouteFields{Enabled: true}
 	ok := readJSON(w, r, &fields)

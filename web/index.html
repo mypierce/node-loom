@@ -107,6 +107,10 @@
     .route-columns { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(15rem, 2fr) minmax(8rem, .85fr) auto; align-items: center; gap: 1rem; }
     .route-form-step { padding: .65rem .85rem .85rem; border: 1px solid var(--line); border-radius: 9px; }
     .route-form-step legend { margin-inline-start: -.15rem; padding-inline: .25rem; font-weight: 700; }
+    .wizard-choice { display: grid; gap: .25rem; padding: .8rem; text-align: start; cursor: pointer; }
+    .wizard-choice:hover { border-color: var(--accent); background: var(--surface); }
+    .share-options { max-height: 15rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+    .share-options label + label { border-top: 1px solid var(--line); }
     .field.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .85rem; }
     .subscription-table th, .subscription-table td { padding: .75rem 1rem; text-align: left; vertical-align: top; }
     .subscription-table thead { background: var(--surface); }
@@ -176,13 +180,10 @@
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
         <h1 class="headline" x-text="viewTitles[view]">探针总览</h1>
-        <p class="muted mt-2 text-sm" x-cloak x-show="auth && updatedAt && view !== 'subscriptions'" x-text="'更新于 ' + updatedAt"></p>
+        <p class="muted mt-2 text-sm" x-cloak x-show="auth && updatedAt && view !== 'subscriptions'" x-text="'更新于 ' + new Date(updatedAt).toLocaleTimeString()"></p>
       </div>
-      <div x-cloak x-show="auth && view === 'nodes'" class="flex flex-wrap gap-2">
-        <button class="button" type="button" :disabled="busy" @click="edit()">新增主机</button>
-        <button class="button primary" type="button" :disabled="busy" @click="openEnroll()"><span aria-hidden="true">+</span> 一键接入新主机</button>
-      </div>
-      <button x-cloak x-show="auth && view === 'routes'" class="button primary" type="button" :disabled="busy || (!nodes.length && !externalNodes.length)" @click="editRoute()"><span aria-hidden="true">+</span> 新增链路</button>
+      <button x-cloak x-show="auth && (view === 'nodes' || view === 'routes')" class="button primary" type="button"
+              :disabled="busy" @click="show('node-new')"><span aria-hidden="true">+</span> 新增节点</button>
       <div x-cloak x-show="auth && view === 'external'" class="flex flex-wrap gap-2">
         <button class="button" type="button" :disabled="busy" @click="addExternalSource">添加订阅源</button>
         <button class="button primary" type="button" :disabled="busy" @click="openExternalImport">批量导入单节点</button>
@@ -204,7 +205,7 @@
 
       <div x-show="!nodes.length" class="empty px-4 py-10 text-center">
         <p class="font-semibold">尚未添加主机</p>
-        <p class="muted mt-2 text-sm">复制一键接入命令，在 Linux 主机上运行。</p>
+        <p class="muted mt-2 text-sm">通过「新增节点」接入主机，或直接开始配置一条线路。</p>
       </div>
 
       <div x-show="nodes.length" class="card">
@@ -303,8 +304,7 @@
 
     <section x-cloak x-show="auth && view === 'routes'" class="mt-5" aria-label="已编排链路">
       <p x-show="!routesLoaded && !pageError" class="muted" role="status">正在加载链路…</p>
-      <p x-show="routesLoaded && !routes.length" class="empty muted px-4 py-10 text-center"
-         x-text="nodes.length || externalNodes.length ? '尚未创建链路。' : '先添加主机或导入外部节点，即可创建链路。'"></p>
+      <p x-show="routesLoaded && !routes.length" class="empty muted px-4 py-10 text-center">尚未创建链路。通过「新增节点」选择线路模式。</p>
       <ul x-show="routesLoaded" class="grid gap-3">
         <template x-for="route in routes" :key="route.id">
           <li class="route-columns card p-3 sm:p-4">
@@ -431,10 +431,37 @@
 
     <section x-cloak x-show="auth && view === 'subscriptions'" class="mt-7 space-y-6" aria-label="订阅中心">
       <p x-show="!settings && !pageError" class="muted" role="status">正在加载订阅…</p>
+      <section class="card min-w-0" aria-labelledby="personal-shares">
+        <div class="flex flex-wrap items-start justify-between gap-3 p-5">
+          <div>
+            <h2 id="personal-shares" class="text-lg font-semibold">按人分享</h2>
+            <p class="muted mt-1 text-sm">为每个人勾选链路。对方刷新自己的订阅地址即可收到新配置。</p>
+          </div>
+          <button class="button primary" type="button" :disabled="busy" @click="openShareEditor()">新增分享</button>
+        </div>
+        <p class="rule muted px-5 py-4 text-sm" x-show="shares && !shares.length">暂无个人订阅。</p>
+        <ul>
+          <template x-for="share in shares || []" :key="share.id">
+            <li class="rule flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="wrap font-semibold" x-text="share.name"></h3>
+                  <span class="status" :class="shareStatus(share).tone" x-text="shareStatus(share).label"></span>
+                </div>
+                <p class="muted mt-1 text-xs" x-text="share.route_ids.length + ' 条已分配链路 · ' + (share.expires_at ? resourceTime(share.expires_at) + ' 到期' : '长期有效')"></p>
+              </div>
+              <div class="row-actions">
+                <button class="button small soft" type="button" :disabled="busy" @click="openShareLinks(share)">查看链接</button>
+                <button class="button small" type="button" :disabled="busy" @click="openShareEditor(share)">编辑</button>
+              </div>
+            </li>
+          </template>
+        </ul>
+      </section>
       <div x-show="settings" class="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
         <section class="card min-w-0 space-y-4 p-5" aria-labelledby="subscription-links">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="subscription-links" class="text-lg font-semibold">订阅地址</h2>
+            <h2 id="subscription-links" class="text-lg font-semibold">管理员全量订阅</h2>
             <button class="button danger" type="button" :disabled="busy" @click="show('rotate-sub-token')">重置订阅密钥</button>
           </div>
           <div>
@@ -468,7 +495,7 @@
 
       <section x-show="publishedRoutes !== null" class="card min-w-0 overflow-hidden" aria-labelledby="published-routes">
         <div class="p-5">
-          <h2 id="published-routes" class="text-lg font-semibold">已发布节点</h2>
+          <h2 id="published-routes" class="text-lg font-semibold">全量订阅中的节点</h2>
           <p class="muted mt-1 text-sm">客户端链式仅支持 Clash / Mihomo，URI 订阅会跳过这些节点。</p>
         </div>
         <p x-show="!publishedRoutes?.length" class="rule muted px-5 py-6">暂无可导出的节点。</p>
@@ -496,13 +523,37 @@
     </section>
   </main>
 
-  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['services', 'route-edit', 'route-export', 'external-import'].includes(mode) && 'services-dialog'"
-          @cancel.prevent="close" @close="mode = ''; password = ''; passkeyName = ''; setup = null; clearServices(); clearRouteDraft(); clearExternalDraft()">
+  <dialog x-ref="dialog" aria-labelledby="dialog-title" :class="['node-new', 'services', 'route-edit', 'route-export', 'external-import', 'share-edit', 'share-links'].includes(mode) && 'services-dialog'"
+          @cancel.prevent="close" @close="mode = ''; password = ''; passkeyName = ''; setup = null; clearServices(); clearRouteDraft(); clearExternalDraft(); clearShareDraft()">
     <div class="flex items-center justify-between gap-3">
       <h2 id="dialog-title" class="text-xl font-semibold" x-text="dialogTitle"></h2>
       <button class="button" type="button" :disabled="busy" @click="close">关闭</button>
     </div>
     <p x-show="dialogError" x-text="dialogError" class="danger mt-3" role="alert"></p>
+
+    <div x-show="mode === 'node-new'" class="mt-5 space-y-4">
+      <div class="grid gap-2 sm:grid-cols-2">
+        <template x-for="[value, label] in Object.entries(routeModes)" :key="value">
+          <button type="button" class="card wizard-choice" @click="editRoute(null, value)">
+            <span class="font-semibold" x-text="label"></span>
+            <span class="muted text-sm" x-text="routeModeHelp[value]"></span>
+          </button>
+        </template>
+      </div>
+      <div class="rule pt-4">
+        <button class="button" type="button" @click="show('node-connect')">仅接入主机</button>
+      </div>
+    </div>
+
+    <div x-show="mode === 'node-connect'" class="mt-5 space-y-3">
+      <button class="card wizard-choice w-full" type="button" :disabled="busy" @click="openEnroll()">
+        <span class="font-semibold">一键接入</span><span class="muted text-sm">在 Linux 主机运行命令，自动建档和识别网络。</span>
+      </button>
+      <button class="card wizard-choice w-full" type="button" :disabled="busy" @click="edit()">
+        <span class="font-semibold">先建档，稍后安装</span><span class="muted text-sm">为一台主机生成专属安装命令。</span>
+      </button>
+      <button class="button" type="button" @click="show('node-new')">返回</button>
+    </div>
 
     <form x-show="mode === 'login'" @submit.prevent="login" class="mt-5">
       <label>管理员密码
@@ -568,7 +619,10 @@
       <label class="block">连接地址覆盖
         <input x-model="form.override_host" class="field" placeholder="可选，域名或 IP" maxlength="255">
       </label>
-      <button class="button primary" type="submit" :disabled="busy" x-text="busy ? '正在保存…' : '保存'"></button>
+      <div class="flex flex-wrap gap-2">
+        <button class="button primary" type="submit" :disabled="busy" x-text="busy ? '正在保存…' : target ? '保存' : '建档并生成命令'"></button>
+        <button class="button" type="button" x-show="!target" :disabled="busy" @click="routeResource.side ? show('route-resource') : show('node-connect')">返回</button>
+      </div>
     </form>
 
     <div x-show="mode === 'setup' || mode === 'install'" class="mt-5">
@@ -579,6 +633,11 @@
       <div class="mt-4 flex items-center gap-3">
         <button class="button primary" type="button" @click="copyCommand">复制命令</button>
         <span class="muted text-sm" role="status" x-text="copyStatus"></span>
+      </div>
+      <div x-show="mode === 'install' && setup?.id" class="rule mt-4 space-y-3 pt-3">
+        <p class="muted text-sm" role="status" x-text="nodes.find(node => node.id === setup?.id)?.online ? 'Agent 已上线' : '已建档 · 等待 Agent 上线'"></p>
+        <button class="button" type="button" x-show="routeResource.side" :disabled="busy" @click="useRouteHost(setup)">继续配置链路</button>
+        <button class="button" type="button" x-show="!routeResource.side" :disabled="busy" @click="useRouteHost(setup)">新增入站</button>
       </div>
     </div>
 
@@ -591,12 +650,16 @@
           <option value="landing">落地 · landing</option>
         </select>
       </label>
+      <label class="block">主机名称（可选）
+        <input class="field" x-model.trim="enrollName" @input="copyStatus = ''" maxlength="120" placeholder="留空时自动命名">
+      </label>
       <label class="block">安装命令
         <textarea x-ref="enrollCommand" class="field mono" rows="4" readonly :value="enrollCommand"></textarea>
       </label>
       <div class="flex flex-wrap items-center gap-2">
         <button class="button primary" type="button" :disabled="busy || !enrollCommand" @click="copyEnrollCommand">复制命令</button>
         <button class="button danger" type="button" :disabled="busy" @click="show('rotate-enroll-token')">重置接入密钥</button>
+        <button class="button" type="button" :disabled="busy" @click="show('node-connect')">返回</button>
         <span class="muted text-sm" role="status" x-text="copyStatus"></span>
       </div>
     </div>
@@ -631,7 +694,7 @@
           <button class="button primary" type="button" :disabled="busy" @click="editService()">新增入站</button>
         </div>
         <p x-show="!servicesLoaded && busy" class="muted mt-4" role="status">正在加载入站服务…</p>
-        <button x-show="!servicesLoaded && !busy" class="button mt-4" type="button" @click="openServices(serviceNode)">重新加载</button>
+        <button x-show="!servicesLoaded && !busy" class="button mt-4" type="button" @click="routeResource.side ? useRouteHost(serviceNode) : openServices(serviceNode)">重新加载</button>
         <p x-show="servicesLoaded && !inbounds.length" class="empty muted mt-4 p-4">该主机暂无入站服务。</p>
         <ul x-show="inbounds.length" class="mt-4">
           <template x-for="inbound in inbounds" :key="inbound.id">
@@ -644,6 +707,8 @@
                 </div>
               </div>
               <div class="flex flex-wrap gap-2">
+                <button class="button small soft" type="button" :disabled="busy" @click="editRoute(null, 'direct', inbound)">创建直连</button>
+                <button class="button small" type="button" :disabled="busy" @click="editRoute(null, 'relay_realm', inbound)">用作落地</button>
                 <button class="button" type="button" :disabled="busy" @click="editService(inbound)">编辑</button>
                 <button class="button" type="button" :disabled="busy" @click="toggleService(inbound)" x-text="inbound.enabled ? '停用' : '启用'"></button>
                 <button class="button danger" type="button" :disabled="busy" @click="serviceToDelete = inbound; dialogError = ''; serviceView = 'delete'">删除</button>
@@ -695,8 +760,8 @@
           </template>
         </fieldset>
         <div class="flex flex-wrap gap-2">
-          <button class="button primary" type="submit" :disabled="busy">保存入站</button>
-          <button class="button" type="button" :disabled="busy" @click="backToServices">返回</button>
+          <button class="button primary" type="submit" :disabled="busy" x-text="routeResource.side ? '保存并选中入站' : '保存入站'"></button>
+          <button class="button" type="button" :disabled="busy" @click="routeResource.side ? show('route-resource') : backToServices()">返回</button>
         </div>
       </form>
 
@@ -709,8 +774,29 @@
       </div>
     </section>
 
-    <form x-show="mode === 'route-edit'" @submit.prevent="saveRoute" class="mt-5 space-y-4">
-      <fieldset :disabled="busy" class="space-y-4">
+    <div x-show="mode === 'route-resource'" class="mt-5 space-y-4">
+      <template x-if="nodes.length && !usesRealmHost(routeResource.side)">
+        <div class="space-y-2">
+          <label class="block">为已有主机新增入站
+            <select class="field" x-model="routeResource.nodeID">
+              <option value="">选择主机</option>
+              <template x-for="node in nodes" :key="node.id"><option :value="node.id" x-text="node.name"></option></template>
+            </select>
+          </label>
+          <button class="button primary" type="button" :disabled="busy || !routeResource.nodeID"
+                  @click="useRouteHost(nodes.find(node => node.id === routeResource.nodeID))">配置入站</button>
+        </div>
+      </template>
+      <div class="flex flex-wrap gap-2">
+        <button class="button" type="button" :disabled="busy" @click="newRouteHost">接入新主机</button>
+        <button class="button" type="button" :disabled="busy" @click="returnToRoute">返回链路</button>
+      </div>
+    </div>
+
+    <form x-show="mode === 'route-edit'" @submit.prevent="saveRoute($event.submitter?.value)" class="mt-5 space-y-4">
+      <p class="muted text-sm" x-show="busy && !routeOptionsLoaded" role="status">正在加载端点…</p>
+      <button class="button" type="button" x-show="!busy && !routeOptionsLoaded" @click="loadRouteOptions">重新加载端点</button>
+      <fieldset :disabled="busy || !routeOptionsLoaded" class="space-y-4">
         <div>
           <label class="block font-semibold">模式
             <select x-ref="routeMode" class="field" x-model="routeDraft.mode" @change="changeRouteMode($event.target.value)" aria-describedby="route-mode-help">
@@ -748,13 +834,17 @@
                 </template>
               </optgroup>
               <optgroup x-show="allowsExternalEntry(routeDraft.mode)" label="外部节点" :disabled="!allowsExternalEntry(routeDraft.mode)">
-                <template x-for="node in externalNodes" :key="node.id">
+                <template x-for="node in routeExternalNodes" :key="node.id">
                   <option :value="'external:' + node.id" :selected="routeSelection('entry') === 'external:' + node.id"
                           x-text="externalOptionLabel(node)"></option>
                 </template>
               </optgroup>
             </select>
           </label>
+          <div class="sm:col-span-2">
+            <button class="button small" type="button" @click="pickRouteResource('entry')"
+                    x-text="routeDraft.mode === 'relay_realm' ? '接入入口主机' : '新增入口端点'"></button>
+          </div>
         </fieldset>
         <fieldset x-show="routeDraft.mode !== 'direct'" :disabled="routeDraft.mode === 'direct'" class="route-form-step">
           <legend>落地</legend>
@@ -768,18 +858,19 @@
                 </template>
               </optgroup>
               <optgroup label="外部节点">
-                <template x-for="node in externalNodes" :key="node.id">
+              <template x-for="node in routeExternalNodes" :key="node.id">
                   <option :value="'external:' + node.id" :selected="routeSelection('landing') === 'external:' + node.id"
                           x-text="externalOptionLabel(node)"></option>
                 </template>
               </optgroup>
             </select>
           </label>
+          <button class="button small mt-2" type="button" @click="pickRouteResource('landing')">新增落地端点</button>
         </fieldset>
         <label class="block font-semibold">链路名称
           <input x-model="routeDraft.name" @input="routeNameAuto = false" class="field" maxlength="120" required>
         </label>
-        <label class="flex items-center gap-2"><input x-model="routeDraft.enabled" type="checkbox">启用链路</label>
+        <label x-show="routeDraft.id" class="flex items-center gap-2"><input x-model="routeDraft.enabled" type="checkbox">启用链路</label>
       </fieldset>
       <div class="route-path route-path-box" x-show="routeDraft.mode !== 'direct'" aria-label="链路预览">
         <div class="min-w-0">
@@ -792,11 +883,107 @@
           <p class="wrap text-sm font-semibold" x-text="routeSideName('landing') || '选择落地'"></p>
         </div>
       </div>
-      <div class="rule flex justify-end gap-2 pt-3">
-        <button class="button" type="button" :disabled="busy" @click="close">取消</button>
-        <button class="button primary" type="submit" :disabled="busy">保存链路</button>
+      <p class="danger text-sm" x-show="routeConflict" x-text="routeConflict" role="status"></p>
+      <p class="warning text-sm" x-show="!routeDraft.id && routeActivationIssue" x-text="routeActivationIssue" role="status"></p>
+      <div class="rule flex flex-wrap justify-end gap-2 pt-3">
+        <button class="button" type="button" :disabled="busy" @click="routeDraft.id ? close() : show('node-new')" x-text="routeDraft.id ? '取消' : '返回'"></button>
+        <button class="button primary order-last" type="submit" value="enable"
+                :disabled="busy || !routeOptionsLoaded || !!routeConflict || (!routeDraft.id && !!routeActivationIssue)"
+                x-text="routeDraft.id ? '保存链路' : '保存并启用'"></button>
+        <button class="button" type="submit" value="draft" x-show="!routeDraft.id" :disabled="busy || !routeOptionsLoaded || !!routeConflict">仅保存</button>
       </div>
     </form>
+
+    <div x-show="mode === 'route-created'" class="mt-5 space-y-4">
+      <p class="wrap" x-text="routeSaved?.name"></p>
+      <p class="muted text-sm" x-text="routeSaved?.enabled ? '已启用。可在链路编排查看配置和探测状态。' : '已保存。启用后可在订阅中获取。'"></p>
+      <div class="flex flex-wrap gap-2">
+        <button class="button primary" type="button" :disabled="busy" @click="openShareEditor(null, routeSaved.id)">加入分享</button>
+        <button class="button" type="button" :disabled="busy" @click="close(); switchView('routes')">查看链路</button>
+      </div>
+    </div>
+
+    <form x-show="mode === 'share-edit'" @submit.prevent="saveShare" class="mt-5 space-y-4">
+      <fieldset :disabled="busy" class="space-y-4">
+        <label x-show="shareRouteID && shares?.length" class="block">分享给
+          <select class="field" :value="shareDraft.id" @change="pickShare($event.target.value)">
+            <option value="" :selected="!shareDraft.id">新建分享对象</option>
+            <template x-for="share in shares || []" :key="share.id">
+              <option :value="share.id" :selected="shareDraft.id === share.id" x-text="share.name"></option>
+            </template>
+          </select>
+        </label>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block">对象名称
+            <input x-ref="shareName" class="field" x-model.trim="shareDraft.name" maxlength="120" placeholder="例如 小王" required>
+          </label>
+          <label class="block">到期时间（可选，本地时间）
+            <input class="field" x-model="shareExpiry" type="datetime-local" step="1">
+          </label>
+        </div>
+        <fieldset aria-describedby="share-help">
+          <legend class="font-semibold">分配链路</legend>
+          <p id="share-help" class="muted my-2 text-sm">只导出已启用且地址可用的链路。双栈地址会一起加入。</p>
+          <p class="muted text-sm" x-show="busy && !shareRoutesLoaded" role="status">正在加载链路…</p>
+          <p class="muted text-sm" x-show="shareRoutesLoaded && !shareRoutes.length">暂无可分配的链路。</p>
+          <div class="share-options" x-show="shareRoutes.length">
+            <template x-for="route in shareRoutes" :key="route.id">
+              <label class="flex items-start gap-2 px-3 py-2.5">
+                <input class="mt-1" type="checkbox" :value="route.id" x-model="shareDraft.route_ids">
+                <span class="min-w-0">
+                  <span class="block wrap font-semibold" x-text="route.name"></span>
+                  <span class="muted block text-xs" x-text="routeModes[route.mode] + (route.enabled ? '' : ' · 未启用')"></span>
+                </span>
+              </label>
+            </template>
+          </div>
+        </fieldset>
+        <label class="flex items-center gap-2"><input type="checkbox" x-model="shareDraft.enabled">启用订阅链接</label>
+        <p class="muted text-xs">停用或到期后将停止更新订阅。对方已导入的连接配置仍可使用。</p>
+      </fieldset>
+      <div class="rule flex justify-end gap-2 pt-3">
+        <button class="button" type="button" :disabled="busy" @click="shareRouteID ? show('route-created') : close()">取消</button>
+        <button class="button primary" type="submit" :disabled="busy || !shareRoutesLoaded">保存分享</button>
+      </div>
+    </form>
+
+    <div x-show="mode === 'share-links'" class="mt-5 space-y-3">
+      <div class="flex flex-wrap items-center gap-2" x-show="shareTarget">
+        <p class="wrap font-semibold" x-text="shareTarget?.name"></p>
+        <span class="status" :class="shareStatus(shareTarget).tone" x-text="shareStatus(shareTarget).label"></span>
+      </div>
+      <p class="muted text-sm" x-show="busy && !shareToken" role="status">正在读取订阅链接…</p>
+      <button class="button" type="button" x-show="!busy && !shareToken" @click="openShareLinks(shareTarget)">重试</button>
+      <div class="space-y-3" x-show="shareToken">
+        <div>
+          <label for="personal-clash-link">Clash / Mihomo</label>
+          <div class="flex items-end gap-2">
+            <input id="personal-clash-link" class="field mono min-w-0" type="text" x-ref="personalClash" readonly :value="subscriptionURL('clash', shareToken)">
+            <button class="button shrink-0" type="button" aria-label="复制个人 Clash 订阅" @click="copyShareLink($refs.personalClash)">复制</button>
+          </div>
+        </div>
+        <div>
+          <label for="personal-uri-link">Shadowrocket / v2rayN</label>
+          <div class="flex items-end gap-2">
+            <input id="personal-uri-link" class="field mono min-w-0" type="text" x-ref="personalURI" readonly :value="subscriptionURL('v2ray', shareToken)">
+            <button class="button shrink-0" type="button" aria-label="复制个人 URI 订阅" @click="copyShareLink($refs.personalURI)">复制</button>
+          </div>
+        </div>
+        <p class="muted text-xs">客户端链式通过 Clash / Mihomo 链接分享。</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <button class="button danger" type="button" :disabled="busy" @click="show('share-rotate')">换链接</button>
+          <span class="muted text-sm" role="status" x-text="shareCopyStatus"></span>
+        </div>
+      </div>
+    </div>
+
+    <div x-show="mode === 'share-rotate'" class="mt-5 space-y-3">
+      <p class="wrap text-sm">换链接后，<strong x-text="shareTarget?.name"></strong> 需要导入新链接才能继续更新订阅。</p>
+      <div class="flex flex-wrap gap-2">
+        <button class="button danger" type="button" :disabled="busy" @click="rotateShare">确认换链接</button>
+        <button class="button" type="button" :disabled="busy" @click="show('share-links')">取消</button>
+      </div>
+    </div>
 
     <div x-show="mode === 'route-remove'" class="mt-5">
       <p class="wrap">确认删除链路 <strong x-text="routeToDelete?.name"></strong>？</p>
@@ -891,6 +1078,7 @@
       entry_external_id: '', landing_type: 'managed', landing_external_id: '', enabled: true, sort_order: 0 });
 
     const emptyExternalSource = () => ({ name: '', url: '', format: 'auto', auto_sync_hours: 0 });
+    const emptyShare = () => ({ id: '', name: '', route_ids: [], enabled: true, expires_at: 0 });
 
     function fromBase64url(value) {
       const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
@@ -944,13 +1132,15 @@
       Alpine.data('dashboard', () => ({
         nodes: [], ready: false, auth: false, busy: false, mode: '', password: '',
         nodeFilter: 'all', nodeQuery: '', expandedNodeID: '',
-        pageError: '', dialogError: '', updatedAt: '', copyStatus: '', poll: null,
+        pageError: '', dialogError: '', updatedAt: 0, copyStatus: '', poll: null,
         target: null, setup: null, form: {}, generation: 0, refreshing: false,
         serviceNode: null, inbounds: [], servicesLoaded: false, serviceView: 'list',
         draft: emptyInbound(), serviceToDelete: null,
         view: 'nodes', routes: [], routesLoaded: false, routeDraft: emptyRoute(), routeToDelete: null,
         routeNameAuto: false, routeExport: null, routeExportStatus: '',
-        routeInbounds: [], externalSources: [], externalNodes: [], externalLoaded: false,
+        routeInbounds: [], routeExternalNodes: [], routeExisting: [], routeOptionsLoaded: false, routeSaved: null,
+        routeResource: { side: '', nodeID: '' },
+        externalSources: [], externalNodes: [], externalLoaded: false,
         externalLinks: '', externalRole: 'landing', sourceDraft: emptyExternalSource(),
         externalStatus: '', externalPending: '', externalDeleteKind: '', externalToDelete: null,
         routeModes: { direct: '直连', relay_realm: 'Realm 透明中转', relay_singbox: 'sing-box 链式中转', client_chain: '客户端链式' },
@@ -962,7 +1152,9 @@
         },
         viewTitles: { nodes: '探针总览', routes: '链路编排', external: '外部资源', subscriptions: '订阅中心' },
         settings: null, panelURLDraft: '', settingsStatus: '', subscriptionStatus: '', publishedRoutes: null,
-        enrollRole: 'both',
+        enrollRole: 'both', enrollName: '',
+        shares: null, shareDraft: emptyShare(), shareExpiry: '', shareRouteID: '', shareRoutes: [], shareRoutesLoaded: false,
+        shareTarget: null, shareToken: '', shareCopyStatus: '',
         passkeyCount: 0, passkeyName: '', passkeys: null,
 
         init() {
@@ -989,10 +1181,13 @@
           });
         },
         get dialogTitle() {
-          return { login: '登录面板', edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', install: '安装命令',
+          return { login: '登录面板', 'node-new': '新增节点', 'node-connect': '接入主机',
+            edit: this.target ? '编辑主机' : '新增主机', setup: '接入 Agent', install: '安装命令',
             remove: '删除主机', services: '节点服务', 'route-edit': this.routeDraft.id ? '编辑链路' : '新增链路',
+            'route-resource': this.routeResource.side === 'landing' ? '新增落地端点' : '新增入口端点', 'route-created': '链路已创建',
             'route-export': '导出节点链接', 'route-remove': '删除链路', 'external-import': '批量导入单节点', 'external-source': '添加订阅源',
             'external-remove': this.externalDeleteKind === 'source' ? '删除订阅源' : '删除外部节点', 'rotate-sub-token': '重置订阅密钥',
+            'share-edit': this.shareDraft.id ? '编辑分享' : '新增分享', 'share-links': '个人订阅链接', 'share-rotate': '更换个人订阅链接',
             enroll: '一键接入新主机', 'rotate-enroll-token': '重置接入密钥', passkeys: 'Passkey 管理' }[this.mode] || '';
         },
         get panelOrigin() { return this.settings?.panel_external_url || location.origin; },
@@ -1001,7 +1196,9 @@
         },
         get enrollCommand() {
           if (!this.settings?.enroll_token) return '';
-          return this.installCommand({ enroll: this.settings.enroll_token, role: this.enrollRole });
+          const params = { enroll: this.settings.enroll_token, role: this.enrollRole };
+          if (this.enrollName) params.name = this.enrollName;
+          return this.installCommand(params);
         },
         get setupCommand() {
           if (!this.setup) return '';
@@ -1022,20 +1219,22 @@
           return response.status === 204 ? null : response.json();
         },
         async refresh(force = false) {
-          if (!force && (this.refreshing || this.$refs.dialog?.open || (this.ready && !this.auth && !this.pageError))) return;
+          if (!force && (this.refreshing || (this.$refs.dialog?.open && this.mode !== 'install') ||
+              (this.ready && !this.auth && !this.pageError))) return;
           const generation = ++this.generation;
           this.refreshing = true;
           try {
             const inSubscriptions = this.view === 'subscriptions';
             const inExternal = this.view === 'external';
             const inRoutes = this.view === 'routes';
-            const [nodes, routes, settings, publishedRoutes, externalSources, externalNodes] = await Promise.all([
+            const [nodes, routes, settings, publishedRoutes, externalSources, externalNodes, shares] = await Promise.all([
               this.request('/api/nodes/metrics'),
               inRoutes ? this.request('/api/routes') : null,
               inSubscriptions && !this.settings ? this.request('/api/settings') : null,
               inSubscriptions ? this.request('/api/subscription/preview') : null,
               inExternal ? this.request('/api/external-sources') : null,
               inExternal || inRoutes ? this.request('/api/external-nodes') : null,
+              inSubscriptions && this.shares === null ? this.request('/api/subscription/shares') : null,
             ]);
             if (generation !== this.generation) return;
             this.nodes = nodes;
@@ -1048,6 +1247,7 @@
               this.panelURLDraft = settings.panel_external_url;
             }
             if (publishedRoutes) this.publishedRoutes = publishedRoutes;
+            if (shares) this.shares = shares;
             if (externalNodes) this.externalNodes = externalNodes;
             if (externalSources) {
               this.externalSources = externalSources;
@@ -1055,7 +1255,7 @@
             }
             this.auth = true;
             this.pageError = '';
-            this.updatedAt = new Date().toLocaleTimeString();
+            this.updatedAt = Date.now();
           } catch (error) {
             if (generation !== this.generation) return;
             if (error.status === 401) this.requireLogin();
@@ -1081,6 +1281,7 @@
           this.routes = [];
           this.routesLoaded = false;
           this.clearSubscriptions();
+          this.clearShareDraft();
           this.externalSources = [];
           this.externalNodes = [];
           this.externalLoaded = false;
@@ -1088,7 +1289,7 @@
           this.clearExternalDraft();
           this.view = 'nodes';
           this.clearRouteDraft();
-          this.updatedAt = '';
+          this.updatedAt = 0;
           this.pageError = '';
           this.setup = null;
           this.clearServices();
@@ -1213,6 +1414,7 @@
           return this.action(async () => {
             this.settings = await this.request('/api/settings');
             this.copyStatus = '';
+            this.enrollName = '';
             this.show('enroll');
           }, '无法获取接入命令。');
         },
@@ -1369,6 +1571,13 @@
             const { id } = this.draft;
             const path = id ? '/api/inbounds/' + id : '/api/nodes/' + this.serviceNode.id + '/inbounds';
             const saved = await this.request(path, id ? 'PUT' : 'POST', this.servicePayload(this.draft));
+            if (this.routeResource.side && !id) {
+              const { id, node_id, name, protocol, listen_port, enabled } = saved;
+              this.routeInbounds.push({ id, node_id, name, protocol, listen_port, enabled, nodeName: this.serviceNode.name });
+              this.selectRouteEndpoint(this.routeResource.side, 'managed:' + saved.id);
+              this.returnToRoute();
+              return;
+            }
             if (this.mode === 'services') {
               this.updateServices(saved);
               this.servicesLoaded = true;
@@ -1413,10 +1622,10 @@
           this.settingsStatus = '';
           this.subscriptionStatus = '';
           this.publishedRoutes = null;
+          this.shares = null;
         },
-        subscriptionURL(target) {
-          if (!this.settings?.sub_token) return '';
-          return this.panelOrigin + '/sub/' + encodeURIComponent(this.settings.sub_token) + '?target=' + target;
+        subscriptionURL(target, token = this.settings?.sub_token) {
+          return token ? this.panelOrigin + '/sub/' + encodeURIComponent(token) + '?target=' + target : '';
         },
         saveSettings() {
           return this.action(async () => {
@@ -1432,6 +1641,98 @@
             this.subscriptionStatus = '已生成新的订阅地址';
             this.$refs.dialog.close();
           }, '无法重置订阅密钥。');
+        },
+        clearShareDraft() {
+          this.shareDraft = emptyShare();
+          this.shareExpiry = '';
+          this.shareRouteID = '';
+          this.shareRoutes = [];
+          this.shareRoutesLoaded = false;
+          this.shareTarget = null;
+          this.shareToken = '';
+          this.shareCopyStatus = '';
+        },
+        shareStatus(share) {
+          if (!share?.enabled) return { tone: 'muted', label: '已停用' };
+          const now = this.mode || !this.updatedAt ? Date.now() : this.updatedAt;
+          if (share.expires_at && share.expires_at * 1000 <= now) return { tone: 'warning', label: '已到期' };
+          return { tone: 'online', label: '已启用' };
+        },
+        setShareDraft(share) {
+          const draft = share || emptyShare();
+          const routeIDs = [...draft.route_ids];
+          if (this.shareRouteID && !routeIDs.includes(this.shareRouteID)) routeIDs.push(this.shareRouteID);
+          this.shareDraft = { ...draft, route_ids: routeIDs };
+          this.shareExpiry = '';
+          if (draft.expires_at) {
+            const expiry = new Date(draft.expires_at * 1000);
+            if (Number.isFinite(expiry.getTime())) {
+              this.shareExpiry = new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+            }
+          }
+        },
+        pickShare(id) {
+          this.setShareDraft(this.shares?.find(share => share.id === id));
+        },
+        async openShareEditor(share = null, routeID = '') {
+          this.clearShareDraft();
+          this.shareRouteID = routeID;
+          this.setShareDraft(share);
+          this.show('share-edit');
+          await this.action(async () => {
+            const [routes, shares] = await Promise.all([
+              this.request('/api/routes'),
+              routeID ? this.request('/api/subscription/shares') : null,
+            ]);
+            this.shareRoutes = routes;
+            if (shares) this.shares = shares;
+            this.shareRoutesLoaded = true;
+          }, '无法获取可分享链路。');
+          this.$nextTick(() => {
+            if (this.mode === 'share-edit' && this.shareRoutesLoaded) this.$refs.shareName.focus();
+          });
+        },
+        saveShare() {
+          return this.action(async () => {
+            const { id, name, route_ids, enabled } = this.shareDraft;
+            const expires_at = this.shareExpiry ? Math.floor(new Date(this.shareExpiry).getTime() / 1000) : 0;
+            if (!Number.isFinite(expires_at)) {
+              this.dialogError = '请输入有效的到期时间。';
+              return;
+            }
+            const path = '/api/subscription/shares';
+            const saved = await this.request(id ? path + '/' + id : path, id ? 'PUT' : 'POST', { name, route_ids, enabled, expires_at });
+            if (this.shares) {
+              this.shares = id ? this.shares.map(share => share.id === id ? saved : share) : [...this.shares, saved];
+            }
+            await this.loadShareLinks(saved);
+          }, '无法保存分享或读取订阅链接。');
+        },
+        openShareLinks(share) {
+          return this.action(() => this.loadShareLinks(share), '无法读取订阅链接。');
+        },
+        async loadShareLinks(share) {
+          this.shareTarget = share;
+          this.shareToken = '';
+          this.shareCopyStatus = '';
+          this.show('share-links');
+          const [{ token }, settings] = await Promise.all([
+            this.request('/api/subscription/shares/' + share.id + '/token'),
+            this.settings ? null : this.request('/api/settings'),
+          ]);
+          if (settings) this.settings = settings;
+          this.shareToken = token;
+        },
+        rotateShare() {
+          return this.action(async () => {
+            const result = await this.request('/api/subscription/shares/' + this.shareTarget.id + '/rotate', 'POST');
+            this.shareToken = result.token;
+            this.shareCopyStatus = '已生成新链接';
+            this.show('share-links');
+          }, '无法更换订阅链接。');
+        },
+        async copyShareLink(field) {
+          this.shareCopyStatus = await this.copyField(field);
         },
         clearExternalDraft() {
           this.externalLinks = '';
@@ -1525,37 +1826,84 @@
         clearRouteDraft() {
           this.routeDraft = emptyRoute();
           this.routeInbounds = [];
+          this.routeExternalNodes = [];
+          this.routeExisting = [];
+          this.routeOptionsLoaded = false;
+          this.routeResource = { side: '', nodeID: '' };
+          this.routeSaved = null;
           this.routeToDelete = null;
           this.routeNameAuto = false;
         },
-        async editRoute(route = null) {
+        async editRoute(route = null, mode = 'direct', inbound = null) {
           this.clearRouteDraft();
           if (route) {
             this.routeDraft = { ...route };
           } else {
+            this.routeDraft.mode = mode;
             this.routeNameAuto = true;
+            if (inbound) {
+              const side = mode === 'direct' ? 'entry' : 'landing';
+              this.routeDraft[side + '_node_id'] = inbound.node_id;
+              this.routeDraft[side + '_inbound_id'] = inbound.id;
+            }
           }
           this.show('route-edit');
-          await this.action(async () => {
-            this.routeInbounds = (await Promise.all(this.nodes.map(async node => {
-              const inbounds = await this.request('/api/nodes/' + node.id + '/inbounds');
-              return inbounds.map(({ id, name, protocol, listen_port, enabled, node_id }) =>
-                ({ id, name, protocol, listen_port, enabled, node_id, nodeName: node.name }));
-            }))).flat();
-            if (route) {
+          await this.loadRouteOptions();
+          this.$nextTick(() => {
+            if (this.mode === 'route-edit' && this.routeOptionsLoaded) this.$refs.routeMode.focus();
+          });
+        },
+        loadRouteOptions() {
+          return this.action(async () => {
+            const [options, routes] = await Promise.all([this.request('/api/route-options'), this.request('/api/routes')]);
+            this.routeInbounds = options.filter(option => option.type === 'managed').map(option => ({
+              ...option, listen_port: option.port, nodeName: option.node_name,
+            }));
+            this.routeExternalNodes = options.filter(option => option.type === 'external');
+            this.routeExisting = routes;
+            if (this.routeDraft.id) {
               const expected = this.computedRouteName();
               this.routeNameAuto = !this.routeDraft.name || this.routeDraft.name === expected;
             }
+            this.syncAutoRouteName();
+            this.routeOptionsLoaded = true;
           }, '无法加载入站选项。');
-          this.$nextTick(() => {
-            if (this.mode === 'route-edit' && !this.dialogError) this.$refs.routeMode.focus();
-          });
+        },
+        usesRealmHost(side) {
+          return side === 'entry' && this.routeDraft.mode === 'relay_realm';
+        },
+        pickRouteResource(side) {
+          this.routeResource = { side, nodeID: this.routeDraft[side + '_node_id'] || (this.nodes.length === 1 ? this.nodes[0].id : '') };
+          this.show('route-resource');
+        },
+        newRouteHost() {
+          this.edit();
+          this.form.role = this.routeResource.side === 'entry' && this.routeDraft.mode !== 'direct' ? 'line' : 'landing';
+        },
+        async useRouteHost(node) {
+          if (!node?.id || this.busy) return;
+          if (this.usesRealmHost(this.routeResource.side)) {
+            this.routeDraft.entry_node_id = node.id;
+            this.onRealmEntryNodeChange();
+            this.returnToRoute();
+            return;
+          }
+          this.routeResource.nodeID = node.id;
+          await this.openServices(node);
+          if (this.mode === 'services' && this.servicesLoaded) await this.editService();
+        },
+        returnToRoute() {
+          this.routeResource = { side: '', nodeID: '' };
+          this.setup = null;
+          this.clearServices();
+          this.show('route-edit');
         },
         allowsExternalEntry(mode) { return mode === 'direct' || mode === 'client_chain'; },
         randomRealmPort(nodeID = this.routeDraft.entry_node_id) {
           const used = new Set([
             ...this.routeInbounds.filter(inbound => !nodeID || inbound.node_id === nodeID).map(inbound => Number(inbound.listen_port)),
-            ...this.routes.filter(route => route.mode === 'relay_realm' && (!nodeID || route.entry_node_id === nodeID)).map(route => Number(route.entry_port)),
+            ...this.routeExisting.filter(route => route.mode === 'relay_realm' && route.id !== this.routeDraft.id &&
+              (!nodeID || route.entry_node_id === nodeID)).map(route => Number(route.entry_port)),
           ]);
           for (let attempt = 0; attempt < 64; attempt++) {
             const port = 20000 + Math.floor(Math.random() * 40000);
@@ -1572,7 +1920,7 @@
             return this.nodes.find(node => node.id === route.entry_node_id)?.name || '';
           }
           if (route[side + '_type'] === 'external') {
-            return this.externalNodes.find(node => node.id === route[side + '_external_id'])?.name || '';
+            return this.routeExternalNodes.find(node => node.id === route[side + '_external_id'])?.name || '';
           }
           const inboundID = route[side + '_inbound_id'];
           return this.routeInbounds.find(inbound => inbound.id === inboundID)?.nodeName || '';
@@ -1612,6 +1960,35 @@
           if (route[side + '_type'] === 'external') return 'external:' + route[side + '_external_id'];
           return route[side + '_inbound_id'] ? 'managed:' + route[side + '_inbound_id'] : '';
         },
+        get routeConflict() {
+          const entry = this.routeSelection('entry');
+          if (this.routeDraft.mode !== 'direct' && entry && entry === this.routeSelection('landing')) {
+            return '入口和落地需选择不同的端点。';
+          }
+          if (this.routeDraft.mode !== 'relay_realm') return '';
+          const { id, entry_node_id, entry_listen_port } = this.routeDraft;
+          if (this.routeInbounds.some(inbound => inbound.node_id === entry_node_id && inbound.listen_port === entry_listen_port) ||
+              this.routeExisting.some(route => route.id !== id && route.entry_node_id === entry_node_id && route.mode === 'relay_realm' && route.entry_port === entry_listen_port)) {
+            return '转发监听端口已被该主机的入站或 Realm 链路占用。';
+          }
+          return '';
+        },
+        get routeActivationIssue() {
+          const draft = this.routeDraft;
+          for (const side of draft.mode === 'direct' ? ['entry'] : ['entry', 'landing']) {
+            const [type, id] = this.routeSelection(side).split(':');
+            const options = type === 'external' ? this.routeExternalNodes : this.routeInbounds;
+            if (options.some(option => option.id === id && !option.enabled)) {
+              return '选中的端点已停用。可先保存，启用端点后再启用链路。';
+            }
+          }
+          if (draft.entry_inbound_id && (draft.mode === 'direct' || draft.mode === 'relay_singbox') &&
+              this.routeExisting.some(route => route.id !== draft.id && route.enabled && route.entry_inbound_id === draft.entry_inbound_id &&
+                (route.mode === 'direct' || route.mode === 'relay_singbox'))) {
+            return '入口入站已被启用的直连或 sing-box 链路占用。可先保存或更换入口。';
+          }
+          return '';
+        },
         selectRouteEndpoint(side, selection) {
           const [type, id] = selection.split(':');
           const inbound = type === 'managed' ? this.routeInbounds.find(inbound => inbound.id === id) : null;
@@ -1640,11 +2017,16 @@
             landing_node_id: mode === 'direct' ? '' : landing_node_id,
             landing_inbound_id: mode === 'direct' ? '' : landing_inbound_id };
         },
-        saveRoute() {
+        saveRoute(action = 'enable') {
           return this.action(async () => {
             const { id } = this.routeDraft;
-            await this.request(id ? '/api/routes/' + id : '/api/routes', id ? 'PUT' : 'POST', this.routePayload(this.routeDraft));
-            this.$refs.dialog.close();
+            const draft = { ...this.routeDraft, enabled: id ? this.routeDraft.enabled : action !== 'draft' };
+            const saved = await this.request(id ? '/api/routes/' + id : '/api/routes', id ? 'PUT' : 'POST', this.routePayload(draft));
+            if (id) this.$refs.dialog.close();
+            else {
+              this.routeSaved = saved;
+              this.show('route-created');
+            }
             await this.refresh(true);
           }, '无法保存链路。');
         },
@@ -1796,6 +2178,8 @@
             'listen_port must be between 1 and 65535': '监听端口必须在 1–65535 之间。',
             'listen_port already in use on this node': '该主机的入站或 Realm 链路已占用此端口。',
             'route name is required': '请输入链路名称。',
+            'invalid subscription share name or expiration': '请输入对象名称和有效的到期时间。',
+            'invalid route reference: route_ids does not exist': '部分链路已删除。请重新打开分享并勾选链路。',
             'panel_external_url must be an HTTP or HTTPS origin': '请输入 HTTP 或 HTTPS 地址，地址中无需填写路径。',
             'entry_inbound_id already used by an enabled direct or relay_singbox route': '该入口入站已被启用的直连或 sing-box 链路占用。',
             'route has no exportable endpoint': '该链路尚未绑定可用的入口主机地址或落地端。',

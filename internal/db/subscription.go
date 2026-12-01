@@ -20,7 +20,15 @@ func (s *Store) SubscriptionInputs(ctx context.Context) (SubscriptionInputs, err
 	}
 	defer tx.Rollback()
 
-	routes, err := listRoutes(ctx, tx, "WHERE enabled = 1", nil)
+	inputs, err := readSubscriptionInputs(ctx, tx, "WHERE enabled = 1", nil)
+	if err != nil {
+		return SubscriptionInputs{}, err
+	}
+	return inputs, tx.Commit()
+}
+
+func readSubscriptionInputs(ctx context.Context, tx *sql.Tx, where string, args []any) (SubscriptionInputs, error) {
+	routes, err := listRoutes(ctx, tx, where, args)
 	if err != nil {
 		return SubscriptionInputs{}, err
 	}
@@ -60,5 +68,5 @@ func (s *Store) SubscriptionInputs(ctx context.Context) (SubscriptionInputs, err
 			inputs.Inbounds[inboundID] = inbound
 		}
 	}
-	return inputs, tx.Commit()
+	return inputs, nil
 }

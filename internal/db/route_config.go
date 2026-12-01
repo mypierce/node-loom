@@ -67,6 +67,40 @@ type RouteTopology struct {
 	LandingProtocol string `json:"landing_protocol"`
 }
 
+type RouteEndpointOption struct {
+	Type     string `json:"type"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	NodeID   string `json:"node_id,omitempty"`
+	NodeName string `json:"node_name,omitempty"`
+	Server   string `json:"server,omitempty"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+	Enabled  bool   `json:"enabled"`
+}
+
+func (s *Store) ListRouteEndpoints(ctx context.Context) ([]RouteEndpointOption, error) {
+	rows, err := s.QueryContext(ctx, `SELECT 'managed' AS type, i.id, i.name, n.id, n.name AS node_name,
+		'' AS server, i.protocol, i.listen_port AS port, i.enabled
+		FROM inbounds i JOIN nodes n ON n.id = i.node_id
+		UNION ALL SELECT 'external', id, name, '', '', server, protocol, port, enabled FROM external_nodes
+		ORDER BY node_name, name, port, type, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	options := make([]RouteEndpointOption, 0)
+	for rows.Next() {
+		var option RouteEndpointOption
+		if err := rows.Scan(&option.Type, &option.ID, &option.Name, &option.NodeID, &option.NodeName, &option.Server,
+			&option.Protocol, &option.Port, &option.Enabled); err != nil {
+			return nil, err
+		}
+		options = append(options, option)
+	}
+	return options, rows.Err()
+}
+
 // ListRouteTopology provides listener details for the panel without including credentials.
 func (s *Store) ListRouteTopology(ctx context.Context) ([]RouteTopology, error) {
 	rows, err := s.QueryContext(ctx, `SELECT `+routeColumns+`,

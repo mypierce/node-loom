@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"pulse-relay/internal/compiler"
 	"pulse-relay/internal/db"
@@ -13,18 +14,27 @@ import (
 
 func (s *server) subscription(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	raw := r.PathValue("sub_token")
+	if strings.HasPrefix(raw, db.SubscriptionShareTokenPrefix) {
+		inputs, expiresAt, err := s.store.SharedSubscriptionInputs(ctx, raw)
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "invalid subscription token")
+			return
+		}
+		if err != nil {
+			handleDBError(w, err)
+			return
+		}
+		serveSubscription(w, r.URL.Query().Get("target"), inputs, expiresAt)
+		return
+	}
 	token, err := s.store.Setting(ctx, db.SubToken)
 	if err != nil {
 		handleDBError(w, err)
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(r.PathValue("sub_token")), []byte(token.Value)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(raw), []byte(token.Value)) != 1 {
 		writeError(w, http.StatusUnauthorized, "invalid subscription token")
-		return
-	}
-	target := r.URL.Query().Get("target")
-	if target != "clash" && target != "v2ray" {
-		writeError(w, http.StatusBadRequest, "target must be clash or v2ray")
 		return
 	}
 	inputs, err := s.store.SubscriptionInputs(ctx)
@@ -32,7 +42,15 @@ func (s *server) subscription(w http.ResponseWriter, r *http.Request) {
 		handleDBError(w, err)
 		return
 	}
+	serveSubscription(w, r.URL.Query().Get("target"), inputs, 0)
+}
 
+func serveSubscription(w http.ResponseWriter, target string, inputs db.SubscriptionInputs, expiresAt int64) {
+	if target != "clash" && target != "v2ray" {
+		writeError(w, http.StatusBadRequest, "target must be clash or v2ray")
+		return
+	}
+	var err error
 	var body []byte
 	var meta compiler.SubscriptionMetadata
 	contentType := "text/yaml; charset=utf-8"
@@ -48,7 +66,7 @@ func (s *server) subscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target == "clash" {
-		w.Header().Set("Subscription-Userinfo", "upload=0; download=0; total=0; expire=0")
+		w.Header().Set("Subscription-Userinfo", "upload=0; download=0; total=0; expire="+strconv.FormatInt(expiresAt, 10))
 		w.Header().Set("Profile-Update-Interval", "24")
 	} else {
 		w.Header().Set("X-NodeLoom-Skipped-Count", strconv.Itoa(meta.SkippedCount))

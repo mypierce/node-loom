@@ -126,6 +126,9 @@ func (s *Store) initialize(ctx context.Context) error {
 	if err := migrateExternalResources(ctx, tx); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, subscriptionShareSchema); err != nil {
+		return err
+	}
 	var hash string
 	err = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = ?", AdminPasswordHash).Scan(&hash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

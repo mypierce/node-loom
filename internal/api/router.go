@@ -88,6 +88,7 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 	mux.HandleFunc("PUT /api/inbounds/{id}", s.requireLogin(s.updateInbound))
 	mux.HandleFunc("DELETE /api/inbounds/{id}", s.requireLogin(s.deleteInbound))
 	mux.HandleFunc("GET /api/routes", s.requireLogin(s.listRoutes))
+	mux.HandleFunc("GET /api/route-options", s.requireLogin(s.listRouteOptions))
 	mux.HandleFunc("POST /api/routes", s.requireLogin(s.createRoute))
 	mux.HandleFunc("PUT /api/routes/{id}", s.requireLogin(s.updateRoute))
 	mux.HandleFunc("DELETE /api/routes/{id}", s.requireLogin(s.deleteRoute))
@@ -98,6 +99,11 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 	mux.HandleFunc("POST /api/settings/sub-token/rotate", s.requireLogin(s.rotateSubToken))
 	mux.HandleFunc("POST /api/settings/enroll-token/rotate", s.requireLogin(s.rotateEnrollToken))
 	mux.HandleFunc("GET /api/subscription/preview", s.requireLogin(s.subscriptionPreview))
+	mux.HandleFunc("GET /api/subscription/shares", s.requireLogin(s.listSubscriptionShares))
+	mux.HandleFunc("POST /api/subscription/shares", s.requireLogin(s.saveSubscriptionShare))
+	mux.HandleFunc("PUT /api/subscription/shares/{id}", s.requireLogin(s.saveSubscriptionShare))
+	mux.HandleFunc("GET /api/subscription/shares/{id}/token", s.requireLogin(s.subscriptionShareToken))
+	mux.HandleFunc("POST /api/subscription/shares/{id}/rotate", s.requireLogin(s.subscriptionShareToken))
 
 	mux.HandleFunc("GET /api/external-sources", s.requireLogin(s.listExternalSources))
 	mux.HandleFunc("POST /api/external-sources", s.requireLogin(s.createExternalSource))
@@ -165,7 +171,7 @@ func handleDBError(w http.ResponseWriter, err error) {
 		errors.Is(err, db.ErrInboundName), errors.Is(err, db.ErrInboundProtocol),
 		errors.Is(err, db.ErrInboundPort), errors.Is(err, db.ErrInboundConfig),
 		errors.Is(err, db.ErrRouteName), errors.Is(err, db.ErrRouteMode),
-		errors.Is(err, db.ErrRouteFields), errors.Is(err, db.ErrRouteReference),
+		errors.Is(err, db.ErrRouteFields), errors.Is(err, db.ErrRouteReference), errors.Is(err, db.ErrShareFields),
 		errors.Is(err, db.ErrExternalSource), errors.Is(err, db.ErrExternalNode):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
