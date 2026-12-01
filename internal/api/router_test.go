@@ -164,9 +164,10 @@ func TestAgentUpdateRequiresSecureUpdateSupport(t *testing.T) {
 	if err := os.WriteFile("dist/nodeloom-agent-linux-amd64", []byte("new version"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	panel, store, _ := startTestServer(t)
+	panel, store, agents := startTestServer(t)
 	tlsPanel := httptest.NewTLSServer(panel.Config.Handler)
 	defer tlsPanel.Close()
+	session := loginCookie(t, tlsPanel)
 	node, err := store.CreateNode(t.Context(), db.NodeFields{Name: "Agent"})
 	if err != nil {
 		t.Fatal(err)
@@ -197,6 +198,18 @@ func TestAgentUpdateRequiresSecureUpdateSupport(t *testing.T) {
 		var message proto.Message[json.RawMessage]
 		if err := conn.ReadJSON(&message); err != nil || message.Type != tc.firstMessage {
 			t.Fatalf("first message for secure_updates=%v was %q, want %q: %v", tc.supportsUpdates, message.Type, tc.firstMessage, err)
+		}
+		if tc.supportsUpdates {
+			const failure = "receive agent binary: connection closed"
+			sendWS(t, conn, proto.Message[proto.Metrics]{Type: proto.TypeMetrics, Data: proto.Metrics{AgentUpdateError: failure}})
+			waitFor(t, func() bool {
+				snapshot := agents.Snapshots()[node.ID]
+				return snapshot.Metrics != nil && snapshot.Metrics.AgentUpdateError == failure
+			})
+			items := decodeBody[[]nodeMetrics](t, doRequest(t, tlsPanel, "GET", "/api/nodes/metrics", "", session, 200))
+			if len(items) != 1 || !items[0].AgentUpdateAutomatic || items[0].Metrics == nil || items[0].Metrics.AgentUpdateError != failure {
+				t.Fatalf("agent update error not returned by metrics API: %+v", items)
+			}
 		}
 	}
 }

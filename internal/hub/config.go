@@ -53,15 +53,18 @@ func (h *Hub) ConfigChanged(ids ...string) {
 	}
 }
 
-// PushConfigs is the connection's sole WebSocket data writer. The buffered wakeup
-// coalesces changes while compilation or a write is in progress.
+// PushConfigs serializes configuration pushes and update retries on the
+// connection. The buffered wakeup coalesces configuration changes.
 func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, changes <-chan struct{},
-	compile func(context.Context) (proto.ApplyConfig, error)) {
+	compile func(context.Context) (proto.ApplyConfig, error), updateRetry <-chan time.Time, sendUpdate func()) {
 	var handledRevision uint64
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
+		case <-updateRetry:
+			sendUpdate()
+			continue
 		case <-changes:
 		}
 		h.mu.RLock()

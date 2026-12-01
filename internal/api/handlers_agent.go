@@ -66,7 +66,14 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.hub.Detach(node.ID, conn)
-	s.maybeSendAgentUpdate(node.ID, conn, *report)
+	var updateRetry <-chan time.Time
+	sendUpdate := func() { s.maybeSendAgentUpdate(node.ID, conn, *report) }
+	if report.OS == "linux" && report.SecureUpdates && report.AgentSHA256 != "" {
+		sendUpdate()
+		ticker := time.NewTicker(proto.AgentDownloadTimeout + time.Minute)
+		defer ticker.Stop()
+		updateRetry = ticker.C
+	}
 	pushCtx, cancelPush := context.WithCancel(r.Context())
 	pushDone := make(chan struct{})
 	go func() {
@@ -78,7 +85,7 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 				return proto.ApplyConfig{}, errors.New("could not load node configuration")
 			}
 			return compiler.CompileNode(node.ID, inbounds, routes, landings)
-		})
+		}, updateRetry, sendUpdate)
 	}()
 	defer func() {
 		cancelPush()
@@ -176,9 +183,6 @@ func closeAgent(conn *websocket.Conn, code int, message string) {
 }
 
 func (s *server) maybeSendAgentUpdate(id string, conn *websocket.Conn, report proto.Register) {
-	if report.OS != "linux" || !report.SecureUpdates || report.AgentSHA256 == "" {
-		return
-	}
 	targetSHA256, ok := agentBinarySHA256(report.Arch)
 	if !ok || targetSHA256 == report.AgentSHA256 {
 		return
@@ -192,10 +196,12 @@ func (s *server) maybeSendAgentUpdate(id string, conn *websocket.Conn, report pr
 		},
 	}
 	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		conn.Close()
 		return
 	}
 	if err := conn.WriteJSON(msg); err != nil {
 		slog.Warn("send agent update command", "node_id", id, "arch", report.Arch, "error", err)
+		conn.Close()
 		return
 	}
 	slog.Info("dispatched agent self-update", "node_id", id, "arch", report.Arch,

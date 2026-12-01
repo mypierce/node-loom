@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -143,9 +144,10 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	readErr := make(chan error, 1)
 	acks := make(chan proto.ApplyAck)
 	readDone := make(chan struct{})
+	var updateError atomic.Pointer[string]
 	go func() {
 		defer close(readDone)
-		readErr <- readConfigs(readCtx, endpoint, conn, supervisor, acks)
+		readErr <- readConfigs(readCtx, endpoint, conn, supervisor, acks, &updateError)
 	}()
 	defer func() {
 		cancelRead()
@@ -174,6 +176,9 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 				slog.Warn("collect metrics", "error", err)
 				continue
 			}
+			if message := updateError.Load(); message != nil {
+				metrics.AgentUpdateError = *message
+			}
 			if err := writeMessage(conn, proto.Message[proto.Metrics]{Type: proto.TypeMetrics, Data: metrics}); err != nil {
 				return time.Since(connectedAt) >= proto.AgentTimeout, err
 			}
@@ -181,7 +186,8 @@ func connect(ctx context.Context, endpoint, panel, token, name string, samples *
 	}
 }
 
-func readConfigs(ctx context.Context, endpoint string, conn *websocket.Conn, supervisor *Supervisor, acks chan<- proto.ApplyAck) error {
+func readConfigs(ctx context.Context, endpoint string, conn *websocket.Conn, supervisor *Supervisor, acks chan<- proto.ApplyAck,
+	updateError *atomic.Pointer[string]) error {
 	for ctx.Err() == nil {
 		var message proto.Message[json.RawMessage]
 		if err := conn.ReadJSON(&message); err != nil {
@@ -216,6 +222,8 @@ func readConfigs(ctx context.Context, endpoint string, conn *websocket.Conn, sup
 			}
 			if err := applyAgentUpdate(ctx, endpoint, update, conn, supervisor); err != nil {
 				slog.Error("agent self-update failed", "version", update.Version, "error", err)
+				message := err.Error()
+				updateError.Store(&message)
 			}
 		}
 	}

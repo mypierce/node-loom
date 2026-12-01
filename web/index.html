@@ -266,7 +266,10 @@
                   <p class="muted wrap text-xs" x-show="node.tags" x-text="node.tags"></p>
                   <p class="mono muted wrap text-xs" x-show="node.arch || node.agent_version"
                      x-text="[node.arch, node.agent_version ? 'Agent ' + node.agent_version : ''].filter(Boolean).join(' · ')"></p>
-                  <p class="warning text-xs" x-show="node.agent_update_available" x-text="node.agent_update_automatic ? '检测到新版本，等待自动更新' : '检测到新版本，请用 HTTPS 安装命令手动更新'"></p>
+                  <p class="warning text-xs" x-show="node.agent_update_available"
+                     x-text="node.agent_update_automatic ? (node.metrics?.agent_update_error ? '自动更新失败，稍后重试' : '检测到新版本，等待自动更新') : '检测到新版本，请用 HTTPS 安装命令手动更新'"></p>
+                  <p class="warning wrap text-xs" x-show="node.agent_update_available && node.metrics?.agent_update_error"
+                     x-text="node.metrics?.agent_update_error"></p>
                   <p class="muted text-xs" x-show="node.last_seen" x-text="'最后上报 ' + dateTime(node.last_seen)"></p>
                   <p class="danger wrap text-xs whitespace-pre-wrap" x-show="node.sync_status === 'error'" x-text="node.sync_error"></p>
                 </div>

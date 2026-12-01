@@ -197,6 +197,7 @@ func TestAgentDownloads(t *testing.T) {
 		}
 		response := doRequest(t, panel, "GET", "/dl/agent/"+arch, "", nil, 200)
 		if response.Header.Get("Content-Type") != "application/octet-stream" ||
+			response.Header.Get("Cache-Control") != "no-store" ||
 			!strings.Contains(response.Header.Get("Content-Disposition"), filename) ||
 			!bytes.Equal(readResponse(t, response), binary) {
 			t.Fatalf("incorrect download for %s", arch)

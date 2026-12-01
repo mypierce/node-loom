@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -85,7 +84,7 @@ func downloadAndReplaceAgent(ctx context.Context, wsEndpoint string, update prot
 		return "", err
 	}
 	client := &http.Client{
-		Timeout:   2 * time.Minute,
+		Timeout:   proto.AgentDownloadTimeout,
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -117,7 +116,7 @@ func downloadAndReplaceAgent(ctx context.Context, wsEndpoint string, update prot
 	limited := io.LimitReader(resp.Body, maxAgentBinaryBytes+1)
 	written, err := io.Copy(io.MultiWriter(tmp, hasher), limited)
 	if err != nil {
-		return "", fmt.Errorf("write staging binary: %w", err)
+		return "", fmt.Errorf("receive agent binary: %w", err)
 	}
 	if written > maxAgentBinaryBytes {
 		return "", errors.New("downloaded agent binary exceeds size limit")

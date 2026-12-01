@@ -14,9 +14,10 @@ const (
 	TypeApplyConfig = "apply_config"
 	TypeUpdateAgent = "update_agent"
 
-	AgentPath       = "/ws/agent"
-	MetricsInterval = 3 * time.Second
-	AgentTimeout    = 4 * MetricsInterval
+	AgentPath            = "/ws/agent"
+	MetricsInterval      = 3 * time.Second
+	AgentTimeout         = 4 * MetricsInterval
+	AgentDownloadTimeout = 5 * time.Minute
 )
 
 type Message[T any] struct {
@@ -52,19 +53,20 @@ const (
 )
 
 type Metrics struct {
-	CPUPct      float64            `json:"cpu_pct"`
-	MemUsed     uint64             `json:"mem_used"`
-	MemTotal    uint64             `json:"mem_total"`
-	DiskUsed    uint64             `json:"disk_used"`
-	DiskTotal   uint64             `json:"disk_total"`
-	RXBPS       uint64             `json:"rx_bps"`
-	TXBPS       uint64             `json:"tx_bps"`
-	RXTotal     uint64             `json:"rx_total"`
-	TXTotal     uint64             `json:"tx_total"`
-	UptimeSec   uint64             `json:"uptime_sec"`
-	TCPConns    int                `json:"tcp_conns"`
-	PingVersion string             `json:"ping_version,omitempty"`
-	Pings       map[string]float64 `json:"pings"`
+	CPUPct           float64            `json:"cpu_pct"`
+	MemUsed          uint64             `json:"mem_used"`
+	MemTotal         uint64             `json:"mem_total"`
+	DiskUsed         uint64             `json:"disk_used"`
+	DiskTotal        uint64             `json:"disk_total"`
+	RXBPS            uint64             `json:"rx_bps"`
+	TXBPS            uint64             `json:"tx_bps"`
+	RXTotal          uint64             `json:"rx_total"`
+	TXTotal          uint64             `json:"tx_total"`
+	UptimeSec        uint64             `json:"uptime_sec"`
+	TCPConns         int                `json:"tcp_conns"`
+	AgentUpdateError string             `json:"agent_update_error,omitempty"`
+	PingVersion      string             `json:"ping_version,omitempty"`
+	Pings            map[string]float64 `json:"pings"`
 }
 
 type ApplyAck struct {

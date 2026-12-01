@@ -13,8 +13,10 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"pulse-relay/internal/db"
+	"pulse-relay/internal/proto"
 	"pulse-relay/scripts"
 )
 
@@ -169,6 +171,11 @@ func (s *server) downloadAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(proto.AgentDownloadTimeout)); err != nil &&
+		!errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("set agent download deadline", "error", err)
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	http.ServeContent(w, r, filename, info.ModTime(), file)
