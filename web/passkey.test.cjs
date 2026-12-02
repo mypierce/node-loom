@@ -1,10 +1,10 @@
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
-const html = readFileSync(require('node:path').join(__dirname, 'index.html'), 'utf8');
-const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+const script = readFileSync(require('node:path').join(__dirname, 'dashboard', 'dashboard.js'), 'utf8');
 const passkey = { id: 'device', name: '测试设备', created_at: 1700000000, last_used_at: 0 };
 const bytes = Uint8Array.of(255, 254, 128, 0, 42);
 const encoded = Buffer.from(bytes).toString('base64url');
@@ -15,11 +15,11 @@ function setup() {
   const navigator = { credentials: { get() {}, create() {} } };
   let dashboard;
   const context = vm.createContext({
-    window, location, navigator, atob, btoa, DOMException,
+    window, location, navigator, atob, btoa, DOMException, URLSearchParams,
     document: { addEventListener: (_, callback) => callback() },
     Alpine: { data: (_, factory) => { dashboard = factory(); } },
   });
-  vm.runInContext(script, context, { filename: 'index.html' });
+  vm.runInContext(script, context, { filename: 'dashboard.js' });
   const dialog = {
     open: false,
     showModal() { this.open = true; },
@@ -42,7 +42,7 @@ function credential(response) {
   };
 }
 
-test('the inline script converts binary WebAuthn options and response fields', () => {
+test('the dashboard converts binary WebAuthn options and response fields', () => {
   const { context } = setup();
   context.encoded = encoded;
   assert.equal(vm.runInContext('toBase64url(fromBase64url(encoded))', context), encoded);
@@ -60,6 +60,28 @@ test('the inline script converts binary WebAuthn options and response fields', (
   assert.equal(result.response.authenticatorData, encoded);
   assert.equal(result.response.signature, encoded);
   assert.equal('userHandle' in result.response, false);
+});
+
+test('the installation command propagates a download failure without running sudo', () => {
+  const { dashboard } = setup();
+  dashboard.settings = { panel_external_url: 'https://panel.example.test' };
+  const command = dashboard.installCommand({ token: 'fixture' });
+  assert.match(command, /https:\/\/panel\.example\.test\/install\.sh\?token=fixture/);
+  const result = spawnSync('sh', ['-c', `curl() { return 7; }; sudo() { echo 'unexpected sudo'; }; ${command}`], { encoding: 'utf8' });
+  assert.equal(result.status, 7);
+  assert.equal(result.stdout, '');
+});
+
+test('a root console can run the downloaded installer without sudo', () => {
+  const { dashboard } = setup();
+  dashboard.settings = { panel_external_url: 'https://panel.example.test' };
+  const command = dashboard.installCommand({ token: 'fixture' });
+  const mocks = `curl() { while [ "$1" != '-o' ]; do shift; done; echo 'echo fixture-installed' > "$2"; }
+id() { echo 0; }
+sudo() { return 99; }`;
+  const result = spawnSync('sh', ['-c', mocks + '\n' + command], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.trim(), 'fixture-installed');
 });
 
 test('login reads the public count, reports cancellation, and shares the password success flow', async () => {

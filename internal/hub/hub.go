@@ -36,6 +36,7 @@ type nodeState struct {
 	consoleRequests chan proto.Message[proto.OpenConsole]
 	configRevision  uint64
 	configAcks      []configDelivery
+	configRetryAt   time.Time
 	syncStatus      string
 	syncVersion     string
 	syncError       string

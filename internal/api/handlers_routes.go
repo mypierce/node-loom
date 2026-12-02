@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"pulse-relay/internal/db"
@@ -79,5 +80,32 @@ func (s *server) deleteRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.ConfigChanged(route.EntryNodeID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) batchRoutes(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Action   string   `json:"action"`
+		RouteIDs []string `json:"route_ids"`
+	}
+	if !readJSONLimit(w, r, &input, 256<<10) {
+		return
+	}
+	if input.Action != "disable" && input.Action != "delete" {
+		writeError(w, http.StatusBadRequest, "route batch action must be disable or delete")
+		return
+	}
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	entries, err := s.store.BatchRoutes(r.Context(), input.RouteIDs, input.Action == "delete")
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "one or more selected routes no longer exist")
+		return
+	}
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	s.hub.ConfigChanged(entries...)
 	w.WriteHeader(http.StatusNoContent)
 }

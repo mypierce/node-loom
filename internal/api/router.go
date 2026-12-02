@@ -31,9 +31,9 @@ type server struct {
 	passkeyUserID          []byte
 	loginChallenges        passkeyChallenges
 	registrationChallenges passkeyChallenges
-	passkeysMu             sync.Mutex      // Serializes credential validation, counter updates and deletion.
-	topologyMu             sync.Mutex      // Serializes mutations and their dependency notifications.
-	geoAttempted           map[string]bool // Guarded by topologyMu.
+	passkeysMu             sync.Mutex           // Serializes credential validation, counter updates and deletion.
+	topologyMu             sync.Mutex           // Serializes mutations and their dependency notifications.
+	geoRetryAfter          map[string]time.Time // Guarded by topologyMu.
 	externalHTTP           *http.Client
 	syncingSources         map[string]bool // Guarded by topologyMu.
 	ssh                    sshBridge
@@ -61,11 +61,12 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 		ctx: ctx, store: store, hub: agents, geoIP: resolver, passwordHash: setting.Value,
 		secureCookie: secureCookie, sessions: make(map[string]time.Time),
 		passkeyUserID: []byte(passkeyUser.Value),
-		geoAttempted:  make(map[string]bool), externalHTTP: client, syncingSources: make(map[string]bool),
+		geoRetryAfter: make(map[string]time.Time), externalHTTP: client, syncingSources: make(map[string]bool),
 		ssh: sshBridge{pending: make(map[string]sshPending), slots: make(chan struct{}, 16)},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Index)
+	mux.HandleFunc("GET /assets/dashboard/{asset}", web.DashboardScript)
 	mux.HandleFunc("GET "+proto.AgentPath, s.agent)
 	mux.HandleFunc("GET "+proto.AgentSSHPath, s.agentSSH)
 	mux.HandleFunc("GET /nodes/{id}/ssh", s.requireLogin(s.consolePage(false)))
@@ -100,6 +101,7 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 	mux.HandleFunc("GET /api/routes", s.requireLogin(s.listRoutes))
 	mux.HandleFunc("GET /api/route-options", s.requireLogin(s.listRouteOptions))
 	mux.HandleFunc("POST /api/routes", s.requireLogin(s.createRoute))
+	mux.HandleFunc("POST /api/routes/batch", s.requireLogin(s.batchRoutes))
 	mux.HandleFunc("PUT /api/routes/{id}", s.requireLogin(s.updateRoute))
 	mux.HandleFunc("DELETE /api/routes/{id}", s.requireLogin(s.deleteRoute))
 	mux.HandleFunc("GET /api/routes/{id}/export", s.requireLogin(s.exportRoute))

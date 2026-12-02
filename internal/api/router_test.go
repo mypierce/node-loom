@@ -124,6 +124,16 @@ func TestAuthLoginAndLogout(t *testing.T) {
 	if err != nil || !strings.Contains(string(content), "探针总览") {
 		t.Fatalf("embedded dashboard unavailable: %v", err)
 	}
+	for _, name := range []string{"tailwind-4.3.5.js", "dashboard.js", "alpine-3.17.6.js"} {
+		path := "/assets/dashboard/" + name
+		if !strings.Contains(string(content), `src="`+path+`"`) {
+			t.Errorf("dashboard does not reference embedded %s", name)
+		}
+		asset := doRequest(t, panel, "GET", path, "", nil, 200)
+		if body := readResponse(t, asset); len(body) == 0 || !strings.HasPrefix(asset.Header.Get("Content-Type"), "text/javascript") {
+			t.Errorf("dashboard script %s unavailable", name)
+		}
+	}
 	doRequest(t, panel, "GET", "/api/nodes", "", nil, 401).Body.Close()
 	doRequest(t, panel, "GET", "/api/nodes/metrics", "", nil, 401).Body.Close()
 	doRequest(t, panel, "POST", "/api/login", `{"password":"wrong"}`, nil, 401).Body.Close()

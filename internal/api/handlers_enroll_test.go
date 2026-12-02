@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -129,18 +130,21 @@ func TestEnrollNameAfterGeoIPBackfill(t *testing.T) {
 	const generated = "🇰🇷 KR · Oracle"
 	for _, tc := range []struct {
 		label, hostname, explicitName, editedName, fallback, want string
-		reenroll                                                  bool
+		reenroll, retry                                           bool
 	}{
 		{label: "hostname", hostname: "seoul", fallback: "seoul", want: generated},
 		{label: "no hostname", fallback: "Node-Loom Agent", want: generated},
 		{label: "explicit hostname", hostname: "seoul", explicitName: "seoul", fallback: "seoul", want: "seoul"},
 		{label: "panel edit", hostname: "seoul", editedName: "My Seoul Node", fallback: "seoul", want: "My Seoul Node"},
 		{label: "re-enrollment", hostname: "seoul", fallback: "seoul", want: generated, reenroll: true},
+		{label: "retry after agent lookup fails", hostname: "seoul", fallback: "seoul", want: generated, retry: true},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			var geoIPReady atomic.Bool
+			timedOut := make(chan struct{}, 4)
 			resolver := geoip.New(geoip.Options{Transport: testGeoIPTransport(func(*http.Request) (*http.Response, error) {
 				if !geoIPReady.Load() {
+					timedOut <- struct{}{}
 					return nil, context.DeadlineExceeded
 				}
 				return &http.Response{
@@ -150,7 +154,7 @@ func TestEnrollNameAfterGeoIPBackfill(t *testing.T) {
 			})})
 			s := &server{
 				ctx: t.Context(), store: store, hub: hub.New(nil), geoIP: resolver,
-				geoAttempted: make(map[string]bool),
+				geoRetryAfter: make(map[string]time.Time),
 			}
 			body, err := json.Marshal(enrollRequest{
 				EnrollToken: token, MachineID: tc.label, Hostname: tc.hostname, Name: tc.explicitName, IPv4: "8.8.8.8",
@@ -183,16 +187,43 @@ func TestEnrollNameAfterGeoIPBackfill(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			geoIPReady.Store(true)
-			if tc.reenroll {
+			if tc.retry {
+				if _, err := s.registerAgent(t.Context(), node, nil, proto.Register{Arch: "arm64"}); err != nil {
+					t.Fatal(err)
+				}
+				for range 4 {
+					select {
+					case <-timedOut:
+					case <-time.After(2 * time.Second):
+						t.Fatal("enrollment and first Agent lookup did not finish")
+					}
+				}
+				geoIPReady.Store(true)
+				s.topologyMu.Lock()
+				retryAfter := s.geoRetryAfter[node.ID]
+				s.topologyMu.Unlock()
+				if retryAfter.IsZero() || !s.retryAgentGeoIP(t.Context(), node.ID, retryAfter.Add(-time.Nanosecond)) {
+					t.Fatal("GeoIP retries were not kept active after a transient failure")
+				}
+				s.topologyMu.Lock()
+				unchanged := s.geoRetryAfter[node.ID].Equal(retryAfter)
+				s.topologyMu.Unlock()
+				if !unchanged || !s.retryAgentGeoIP(t.Context(), node.ID, retryAfter) {
+					t.Fatal("GeoIP lookup did not respect the retry deadline")
+				}
+			} else if tc.reenroll {
+				geoIPReady.Store(true)
 				updated := enroll(http.StatusOK)
 				if updated.NodeID != created.NodeID || updated.NodeToken != created.NodeToken || updated.Name != tc.want {
 					t.Fatalf("node after re-enrollment = %+v", updated)
 				}
 			} else {
+				geoIPReady.Store(true)
 				if _, err := s.registerAgent(t.Context(), node, nil, proto.Register{Arch: "arm64"}); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if !tc.reenroll {
 				waitFor(t, func() bool {
 					current, err := store.Node(t.Context(), node.ID)
 					return err == nil && current.ISP == "Oracle"

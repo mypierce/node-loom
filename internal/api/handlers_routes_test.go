@@ -126,6 +126,85 @@ func TestRoutesAPIRepushesAffectedAgents(t *testing.T) {
 	}
 }
 
+func TestBatchRouteMutation(t *testing.T) {
+	panel, store, _ := startTestServer(t)
+	session := loginCookie(t, panel)
+	ctx := t.Context()
+	first, _ := createRouteNode(t, store, "First entry", 3443)
+	second, _ := createRouteNode(t, store, "Second entry", 4443)
+	landing, inbound := createRouteNode(t, store, "Landing", 8443)
+	connectRouteAgent(t, panel, landing, "192.0.2.10")
+	agents := make([]*websocket.Conn, 0, 2)
+	baselines := make([]string, 0, 2)
+	ids := make([]string, 0, 2)
+	for _, node := range []db.Node{first, second} {
+		conn, baseline := connectRouteAgent(t, panel, node, "192.0.2.20")
+		agents = append(agents, conn)
+		baselines = append(baselines, baseline.Version)
+		fields := db.RouteFields{Name: node.Name, Mode: db.RelayRealm, EntryNodeID: node.ID, EntryListenPort: 10800,
+			LandingNodeID: landing.ID, LandingInboundID: inbound.ID, Enabled: true}
+		route := decodeBody[db.Route](t, doRequest(t, panel, "POST", "/api/routes", jsonBody(t, fields), session, 201))
+		ids = append(ids, route.ID)
+		if config := readAndAckRouteConfig(t, conn); !strings.Contains(config.RealmConfig, "192.0.2.10:8443") {
+			t.Fatal("missing Realm listener before batch mutation")
+		}
+	}
+	untouched, err := store.CreateRoute(ctx, db.RouteFields{Name: "Untouched", Mode: db.Direct,
+		EntryNodeID: landing.ID, EntryInboundID: inbound.ID, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := store.SaveSubscriptionShare(ctx, "", db.SubscriptionShareFields{Name: "Batch share", Enabled: true,
+		RouteIDs: []string{ids[0], ids[1], untouched.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := store.SubscriptionShareToken(ctx, share.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := func(action string, selection []string, cookie *http.Cookie, status int) {
+		t.Helper()
+		body := jsonBody(t, map[string]any{"action": action, "route_ids": selection})
+		doRequest(t, panel, "POST", "/api/routes/batch", body, cookie, status).Body.Close()
+	}
+	assertShareCount := func(assigned, published int) {
+		t.Helper()
+		shares, err := store.ListSubscriptionShares(ctx)
+		if err != nil || len(shares) != 1 || len(shares[0].RouteIDs) != assigned {
+			t.Fatalf("expected %d share assignments, got %+v (%v)", assigned, shares, err)
+		}
+		inputs, _, err := store.SharedSubscriptionInputs(ctx, token)
+		if err != nil || len(inputs.Routes) != published {
+			t.Fatalf("expected %d published routes, got %d (%v)", published, len(inputs.Routes), err)
+		}
+	}
+	batch("delete", ids, nil, 401)
+	batch("enable", ids, session, 400)
+	batch("disable", []string{}, session, 400)
+	for _, action := range []string{"disable", "delete"} {
+		batch(action, []string{ids[0], "missing"}, session, 404)
+		assertShareCount(3, 3)
+	}
+	batch("disable", []string{ids[0], ids[1], ids[0]}, session, 204)
+	assertShareCount(3, 1)
+	for i, conn := range agents {
+		if config := readAndAckRouteConfig(t, conn); config.Version != baselines[i] || config.RealmConfig != "" {
+			t.Fatalf("batch disable left configuration on entry %d", i)
+		}
+	}
+	batch("delete", ids, session, 204)
+	assertShareCount(1, 1)
+	for _, id := range ids {
+		if _, err := store.Route(ctx, id); !errors.Is(err, db.ErrNotFound) {
+			t.Fatalf("expected route %s to be deleted, got %v", id, err)
+		}
+	}
+	if _, err := store.Inbound(ctx, inbound.ID); err != nil {
+		t.Fatalf("batch delete removed the landing inbound: %v", err)
+	}
+}
+
 func TestAgentAcknowledgesMissingRealmAndStillProbes(t *testing.T) {
 	panel, store, agents := startTestServer(t)
 	session := loginCookie(t, panel)

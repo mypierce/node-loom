@@ -238,7 +238,7 @@ func readConfigs(ctx context.Context, endpoint string, conn *websocket.Conn, sup
 				slog.Warn("decode update_agent", "error", err)
 				continue
 			}
-			if err := applyAgentUpdate(ctx, endpoint, update, conn, supervisor); err != nil {
+			if err := applyAgentUpdate(ctx, endpoint, update, supervisor); err != nil {
 				slog.Error("agent self-update failed", "version", update.Version, "error", err)
 				message := err.Error()
 				updateError.Store(&message)

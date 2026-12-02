@@ -117,7 +117,7 @@ func (s *server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.Remove(id)
-	delete(s.geoAttempted, id)
+	delete(s.geoRetryAfter, id)
 	s.hub.ConfigChanged(entries...)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -130,6 +130,7 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshots := s.hub.Snapshots()
 	result := make([]nodeMetrics, 0, len(nodes))
+	digests := make(map[string]string, 2)
 	for _, node := range nodes {
 		snapshot, ok := snapshots[node.ID]
 		if !ok {
@@ -137,9 +138,13 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 		}
 		updateAvailable := false
 		if snapshot.Online && snapshot.Agent != nil && snapshot.Agent.OS == "linux" && snapshot.AgentSHA256 != "" {
-			if targetSHA256, hasBin := agentBinarySHA256(snapshot.Agent.Arch); hasBin && targetSHA256 != snapshot.AgentSHA256 {
-				updateAvailable = true
+			arch := snapshot.Agent.Arch
+			digest, checked := digests[arch]
+			if !checked {
+				digest, _ = agentBinarySHA256(arch)
+				digests[arch] = digest
 			}
+			updateAvailable = digest != "" && digest != snapshot.AgentSHA256
 		}
 		result = append(result, nodeMetrics{Node: node, Snapshot: snapshot, AgentUpdateAvailable: updateAvailable,
 			AgentUpdateAutomatic: updateAvailable && snapshot.Agent.SecureUpdates})

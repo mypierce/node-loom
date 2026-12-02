@@ -16,13 +16,19 @@ import (
 	"pulse-relay/internal/api"
 	"pulse-relay/internal/db"
 	"pulse-relay/internal/hub"
+	"pulse-relay/internal/version"
 )
 
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	path := flag.String("db", "nodeloom.db", "SQLite database file")
 	secureCookie := flag.Bool("secure-cookie", false, "mark session cookies Secure when using an HTTPS reverse proxy")
+	showVersion := flag.Bool("version", false, "print the server version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.Current())
+		return
+	}
 
 	dbPath := resolveLegacyDBPath(*path)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

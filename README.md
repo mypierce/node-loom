@@ -11,7 +11,7 @@
 - **外部节点与订阅源**：支持批量粘贴多行单节点链接与拉取外部 Clash/Base64 订阅源，支持真实连接握手测活并参与链路编排。
 - **订阅导出**：原生生成 Clash (Mihomo YAML) 与 Shadowrocket / v2rayN (Base64 URI) 订阅。
 
-在「订阅中心」选择 Clash / Mihomo 的「在线分流（国内直连）」可获取国内域名与 IP 直连、其余流量经「节点选择」的配置。Mihomo 通过所选代理下载 [MetaCubeX 规则集](https://github.com/MetaCubeX/meta-rules-dat)，每 24 小时更新。现有 Clash 订阅可在原链接末尾加上 `&rules=cn-split` 启用。Clash Party 中选择「规则」模式，并将订阅作为完整配置使用。
+在「订阅中心」选择 Clash / Mihomo 的「在线分流（国内直连）」可获取国内域名与 IP 直连、其余流量经「节点选择」的配置。Mihomo 通过所选代理下载 [MetaCubeX 规则集](https://github.com/MetaCubeX/meta-rules-dat)，每 24 小时更新。现有 Clash 订阅可在原链接末尾加上 `&rules=cn-split` 启用。使用 Clash Party 时，点击「在 Clash Party 打开完整配置」，再在客户端的「配置」区选择该订阅并切换到「规则」模式。
 
 ---
 
@@ -78,5 +78,8 @@ Environment=NODELOOM_TERMINAL_USER=ubuntu
 
 ```bash
 go test -race ./...
+node --test web/*.test.cjs
 ./scripts/build.sh
 ```
+
+可用 `nodeloom-server --version` 或 `nodeloom-agent --version` 检查正在使用的二进制版本。Docker 发布在 Go 和前端测试及 Go 漏洞检查通过后构建镜像，二进制版本对应发布提交。

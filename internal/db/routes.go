@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -269,6 +270,55 @@ func (s *Store) saveRoute(ctx context.Context, id string, fields RouteFields, cr
 
 func (s *Store) DeleteRoute(ctx context.Context, id string) (Route, error) {
 	return scanRoute(s.QueryRowContext(ctx, "DELETE FROM routes WHERE id = ? RETURNING "+routeColumns, id))
+}
+
+// BatchRoutes disables or deletes the selected routes in a single transaction.
+// The returned entry node IDs identify the configurations that need to be pushed.
+func (s *Store) BatchRoutes(ctx context.Context, ids []string, remove bool) ([]string, error) {
+	unique := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return nil, ErrRouteFields
+		}
+		unique[id] = struct{}{}
+	}
+	if len(unique) == 0 {
+		return nil, ErrRouteFields
+	}
+	selection, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	mutation := "UPDATE routes SET enabled = 0"
+	if remove {
+		mutation = "DELETE FROM routes"
+	}
+	rows, err := tx.QueryContext(ctx, mutation+` WHERE id IN (SELECT value FROM json_each(?))
+		RETURNING COALESCE(entry_node_id, '')`, string(selection))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries := make([]string, 0, len(unique))
+	for rows.Next() {
+		var nodeID string
+		if err := rows.Scan(&nodeID); err != nil {
+			return nil, err
+		}
+		entries = append(entries, nodeID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(entries) != len(unique) {
+		return nil, ErrNotFound
+	}
+	return entries, tx.Commit()
 }
 
 // DependentEntries returns the entry nodes whose compiled config uses a landing node

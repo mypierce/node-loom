@@ -8,11 +8,26 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"pulse-relay/internal/proto"
 )
+
+func TestValidateCurrentLinuxExecutable(t *testing.T) {
+	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		t.Skip("requires a supported Linux Agent architecture")
+	}
+	file, err := os.Open("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := validateLinuxAgent(file); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestAgentDownloadURL(t *testing.T) {
 	got, err := agentDownloadURL("wss://panel.example.com:8443/ws/agent", "/dl/agent/amd64")
@@ -61,16 +76,21 @@ func TestDownloadAndReplaceAgent(t *testing.T) {
 	// Mismatched SHA256 must fail and preserve the existing binary.
 	if _, err := downloadAndReplaceAgent(context.Background(), endpoint, proto.UpdateAgent{
 		Path: "/dl/agent/arm64", SHA256: newSHA,
-	}, target, transport); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+	}, target, transport, nil); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
 		t.Fatalf("update should reject a redirect without following it: %v", err)
 	}
 	_, err := downloadAndReplaceAgent(context.Background(), endpoint, proto.UpdateAgent{
 		Path:    "/dl/agent/amd64",
 		SHA256:  "0000000000000000000000000000000000000000000000000000000000000000",
 		Version: "test-bad",
-	}, target, transport)
+	}, target, transport, nil)
 	if err == nil {
 		t.Fatal("expected sha256 mismatch error")
+	}
+	if _, err := downloadAndReplaceAgent(t.Context(), endpoint, proto.UpdateAgent{
+		Path: "/dl/agent/amd64", SHA256: newSHA,
+	}, target, transport, validateLinuxAgent); err == nil || !strings.Contains(err.Error(), "ELF executable") {
+		t.Fatalf("accepted a non-executable download with a matching digest: %v", err)
 	}
 	gotOld, err := os.ReadFile(target)
 	if err != nil || string(gotOld) != "old-binary" {
@@ -82,7 +102,7 @@ func TestDownloadAndReplaceAgent(t *testing.T) {
 		Path:    "/dl/agent/amd64",
 		SHA256:  newSHA,
 		Version: "test-ok",
-	}, target, transport)
+	}, target, transport, nil)
 	if err != nil {
 		t.Fatalf("downloadAndReplaceAgent: %v", err)
 	}

@@ -15,6 +15,7 @@ const (
 	SyncSynced               = "synced"
 	SyncError                = "error"
 	maxUnacknowledgedConfigs = 64
+	configRetryDelay         = 30 * time.Second
 )
 
 type configDelivery struct {
@@ -25,6 +26,7 @@ type configDelivery struct {
 func (state *nodeState) queueConfig() {
 	state.configRevision++
 	state.syncStatus, state.syncVersion, state.syncError = SyncPending, "", ""
+	state.configRetryAt = time.Time{}
 	select {
 	case state.configChanges <- struct{}{}:
 	default:
@@ -90,6 +92,8 @@ func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, 
 	if state.conn != conn {
 		return
 	}
+	retry := time.NewTicker(5 * time.Second)
+	defer retry.Stop()
 	var handledRevision uint64
 	for ctx.Err() == nil {
 		select {
@@ -104,6 +108,7 @@ func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, 
 			}
 			continue
 		case <-changes:
+		case <-retry.C:
 		}
 		h.mu.RLock()
 		state := h.nodes[id]
@@ -111,7 +116,7 @@ func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, 
 		if state.conn != conn {
 			return
 		}
-		if state.configRevision == handledRevision {
+		if state.configRevision == handledRevision && (state.configRetryAt.IsZero() || time.Now().Before(state.configRetryAt)) {
 			continue
 		}
 		if len(state.configAcks) >= maxUnacknowledgedConfigs {
@@ -153,10 +158,15 @@ func (h *Hub) recordConfig(id string, conn *websocket.Conn, revision uint64, ver
 	if state.conn != conn || state.configRevision != revision {
 		return false
 	}
-	state.syncStatus, state.syncVersion, state.syncError = SyncPending, version, ""
+	if state.syncStatus != SyncError || state.syncVersion != version {
+		state.syncStatus, state.syncError = SyncPending, ""
+	}
+	state.syncVersion = version
 	if err != nil {
 		state.syncStatus, state.syncError = SyncError, err.Error()
+		state.configRetryAt = time.Now().Add(configRetryDelay)
 	} else {
+		state.configRetryAt = time.Time{}
 		state.configAcks = append(state.configAcks, configDelivery{version: version, revision: revision})
 	}
 	h.nodes[id] = state
@@ -180,7 +190,9 @@ func (h *Hub) AckConfig(id string, conn *websocket.Conn, ack proto.ApplyAck) boo
 		if delivery.revision == state.configRevision {
 			if ack.Success {
 				state.syncStatus, state.syncError = SyncSynced, ""
+				state.configRetryAt = time.Time{}
 			} else {
+				state.configRetryAt = time.Now().Add(configRetryDelay)
 				state.syncStatus, state.syncError = SyncError, ack.Error
 				if state.syncError == "" {
 					state.syncError = "agent could not apply the config"

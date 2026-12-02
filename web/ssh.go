@@ -11,14 +11,14 @@ var sshFiles embed.FS
 
 var sshHTML = template.Must(template.ParseFS(sshFiles, "ssh/index.html"))
 
-func Console(w http.ResponseWriter, r *http.Request, nodeName string, direct bool) {
+func Console(w http.ResponseWriter, r *http.Request, nodeName string, direct bool, wsOrigin string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://"+r.Host+"; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' "+wsOrigin+"; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 	if r.Method != http.MethodHead {
 		_ = sshHTML.Execute(w, struct {
 			Name   string

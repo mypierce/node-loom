@@ -100,7 +100,7 @@ main() {
     ensure_singbox "$arch" "$work_dir"
     ensure_realm "$arch" "$work_dir"
 
-    if ! curl -q --proto '=https' --proto-redir '=https' -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
+    if ! curl -q --proto '=https' --proto-redir '=https' --max-time 120 -fsSL "$panel/dl/agent/$arch" -o "$work_dir/agent"; then
         printf 'Could not download nodeloom-agent-linux-%s over HTTPS. Check the panel dist/ directory and TLS configuration.\n' "$arch" >&2
         return 1
     fi

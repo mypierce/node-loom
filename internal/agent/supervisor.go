@@ -144,9 +144,11 @@ func (s *Supervisor) Apply(ctx context.Context, config proto.ApplyConfig) error 
 	if len(config.SingboxConfig) == 0 || config.Version == "" || proto.ConfigVersion(config) != config.Version {
 		return errors.New("configuration does not match its SHA256 version")
 	}
+	// Probe the proposed landing endpoints even on apply failure so the panel
+	// can diagnose connectivity alongside a rejected configuration.
 	s.pings.Store(&proto.ApplyConfig{Version: config.Version, PingTargets: maps.Clone(config.PingTargets),
 		PingProtocols: maps.Clone(config.PingProtocols)})
-
+	previousSingbox, hadRealm := s.singbox.config, len(s.realm.config) > 0
 	realmConfig := []byte(config.RealmConfig)
 	realmChanged := !bytes.Equal(realmConfig, s.realm.config)
 	var stopRealm func() error
@@ -155,15 +157,26 @@ func (s *Supervisor) Apply(ctx context.Context, config proto.ApplyConfig) error 
 		// update can move a port from one runtime to the other.
 		stopRealm = s.realm.stop
 	}
-	singboxErr := s.singbox.applySingbox(ctx, config.SingboxConfig, stopRealm)
-	if singboxErr == nil {
-		s.ensurePorts(ctx, extractSingboxPorts(config.SingboxConfig))
+	if err := s.singbox.applySingbox(ctx, config.SingboxConfig, stopRealm); err != nil {
+		return errors.Join(err, s.realm.ensureRunning())
 	}
-	realmErr := s.realm.applyRealm(realmConfig)
-	if realmErr == nil {
-		s.ensurePorts(ctx, extractRealmPorts(realmConfig))
+	if err := s.realm.applyRealm(realmConfig); err != nil {
+		if !hadRealm {
+			// Keep the first Realm configuration available for the watchdog
+			// when the executable has not been installed yet.
+			s.ensurePorts(ctx, extractSingboxPorts(config.SingboxConfig))
+			return err
+		}
+		var restoreErr error
+		if !bytes.Equal(s.singbox.config, previousSingbox) {
+			// Release any transferred listener before restarting the old Realm.
+			restoreErr = s.singbox.applySingbox(context.WithoutCancel(ctx), previousSingbox, nil)
+		}
+		return errors.Join(err, restoreErr, s.realm.ensureRunning())
 	}
-	return errors.Join(singboxErr, realmErr)
+	s.ensurePorts(ctx, extractSingboxPorts(config.SingboxConfig))
+	s.ensurePorts(ctx, extractRealmPorts(realmConfig))
+	return nil
 }
 
 func (s *Supervisor) ensurePorts(ctx context.Context, ports []int) {
@@ -171,6 +184,9 @@ func (s *Supervisor) ensurePorts(ctx context.Context, ports []int) {
 		return
 	}
 	for _, port := range ports {
+		if ctx.Err() != nil {
+			return
+		}
 		if s.openedPorts[port] {
 			continue
 		}
@@ -224,7 +240,7 @@ func extractRealmPorts(config []byte) []int {
 }
 
 func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall func() error) error {
-	if singboxIdle(config) {
+	if len(config) == 0 || singboxIdle(config) {
 		if bytes.Equal(config, s.config) && !s.running() {
 			return nil
 		}
@@ -232,7 +248,7 @@ func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall
 			return err
 		}
 		if err := os.Remove(s.configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove idle sing-box config: %w", err)
+			return errors.Join(fmt.Errorf("remove idle sing-box config: %w", err), s.ensureRunning())
 		}
 		s.config = bytes.Clone(config)
 		return nil
@@ -252,12 +268,9 @@ func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall
 		return err
 	}
 
-	backup := ""
-	if len(s.config) != 0 && !singboxIdle(s.config) {
-		backup = path + ".previous"
-		if err := os.Link(s.configPath, backup); err != nil {
-			return fmt.Errorf("back up previous sing-box config: %w", err)
-		}
+	backup, err := s.backupConfig(path)
+	if err != nil {
+		return err
 	}
 	if beforeInstall != nil {
 		if err := beforeInstall(); err != nil {
@@ -275,7 +288,10 @@ func (s *service) applySingbox(ctx context.Context, config []byte, beforeInstall
 	}
 
 	if err := s.restart(); err != nil {
-		return errors.Join(err, s.rollback(backup))
+		if restoreErr := s.restoreConfig(backup); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		return errors.Join(err, s.ensureRunning())
 	}
 	s.config = bytes.Clone(config)
 	if backup != "" {
@@ -293,26 +309,41 @@ func (s *service) applyRealm(config []byte) error {
 			return err
 		}
 		if err := os.Remove(s.configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return errors.Join(fmt.Errorf("remove realm config: %w", err), s.ensureRunning())
+			return fmt.Errorf("remove realm config: %w", err)
 		}
 		s.config = nil
 		return nil
 	}
 	path, err := stageConfig(s.configPath, config)
 	if err != nil {
-		return errors.Join(fmt.Errorf("stage realm config: %w", err), s.ensureRunning())
+		return fmt.Errorf("stage realm config: %w", err)
 	}
 	defer os.Remove(path)
+	backup, err := s.backupConfig(path)
+	if err != nil {
+		return err
+	}
 	if err := s.stop(); err != nil {
+		if backup != "" {
+			os.Remove(backup)
+		}
 		return err
 	}
 	if err := os.Rename(path, s.configPath); err != nil {
-		return errors.Join(fmt.Errorf("install realm config: %w", err), s.ensureRunning())
+		if backup != "" {
+			os.Remove(backup)
+		}
+		return fmt.Errorf("install realm config: %w", err)
 	}
-	// Keep the desired config so the watchdog can retry after a missing
-	// executable or a transient startup failure.
-	s.config = config
-	return s.start()
+	err = s.start()
+	if backup != "" {
+		if err != nil {
+			return errors.Join(err, s.restoreConfig(backup))
+		}
+		os.Remove(backup)
+	}
+	s.config = bytes.Clone(config)
+	return err
 }
 
 func stageConfig(configPath string, config []byte) (string, error) {
@@ -415,21 +446,27 @@ func (s *service) restart() error {
 	return s.start()
 }
 
-func (s *service) rollback(backup string) error {
+func (s *service) backupConfig(staged string) (string, error) {
+	if len(s.config) == 0 || (s.name == "sing-box" && singboxIdle(s.config)) {
+		return "", nil
+	}
+	backup := staged + ".previous"
+	if err := os.Link(s.configPath, backup); err != nil {
+		return "", fmt.Errorf("back up previous %s config: %w", s.name, err)
+	}
+	return backup, nil
+}
+
+func (s *service) restoreConfig(backup string) error {
 	if backup == "" {
-		if err := os.Remove(s.configPath); err != nil {
-			return fmt.Errorf("remove failed sing-box config: %w", err)
+		if err := os.Remove(s.configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove failed %s config: %w", s.name, err)
 		}
 		return nil
 	}
 	if err := os.Rename(backup, s.configPath); err != nil {
 		s.config = nil
-		return fmt.Errorf("restore previous sing-box config (saved as %s): %w", backup, err)
-	}
-	if !s.running() {
-		if err := s.start(); err != nil {
-			return fmt.Errorf("restart previous sing-box config: %w", err)
-		}
+		return fmt.Errorf("restore previous %s config (saved as %s): %w", s.name, backup, err)
 	}
 	return nil
 }
@@ -460,25 +497,39 @@ func (s *Supervisor) watch(ctx context.Context) {
 	ticker := time.NewTicker(restartInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		s.mu.Lock()
-		for _, runtime := range []*service{&s.singbox, &s.realm} {
-			if ctx.Err() != nil {
-				break
-			}
-			if runtime.process != nil && !runtime.running() {
-				slog.Warn("managed process stopped", "service", runtime.name, "error", runtime.process.exitError(runtime.name))
-				runtime.process = nil
-			}
-			if err := runtime.ensureRunning(); err != nil {
-				slog.Warn("could not restart managed process", "service", runtime.name, "error", err)
-			}
-		}
-		s.mu.Unlock()
+		s.recoverServices(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (s *Supervisor) recoverServices(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, runtime := range []*service{&s.singbox, &s.realm} {
+		if ctx.Err() != nil {
+			return
+		}
+		if runtime.process != nil && !runtime.running() {
+			slog.Warn("managed process stopped", "service", runtime.name, "error", runtime.process.exitError(runtime.name))
+			runtime.process = nil
+		}
+		if err := runtime.ensureRunning(); err != nil {
+			slog.Warn("could not restart managed process", "service", runtime.name, "error", err)
+		}
+	}
+	// Saved configurations may start before the panel reconnects, and the
+	// firewall can temporarily fail during the initial apply.
+	firewallCtx, cancel := context.WithTimeout(ctx, restartInterval)
+	defer cancel()
+	if s.singbox.running() {
+		s.ensurePorts(firewallCtx, extractSingboxPorts(s.singbox.config))
+	}
+	if s.realm.running() {
+		s.ensurePorts(firewallCtx, extractRealmPorts(s.realm.config))
 	}
 }
 
@@ -496,6 +547,21 @@ func (s *Supervisor) Close() error {
 		err = errors.Join(err, os.RemoveAll(filepath.Dir(s.singbox.configPath)))
 	}
 	return err
+}
+
+// restartAgent replaces the process after stopping its managed children. Keep
+// the supervisor usable if exec returns an error.
+func (s *Supervisor) restartAgent(execAgent func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("supervisor is closed")
+	}
+	err := errors.Join(s.singbox.stop(), s.realm.stop())
+	if err == nil {
+		err = execAgent()
+	}
+	return errors.Join(err, s.singbox.ensureRunning(), s.realm.ensureRunning())
 }
 
 func (p *managedProcess) exitError(name string) error {

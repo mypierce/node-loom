@@ -209,6 +209,10 @@ set -eu
 [ "$1" = "-c" ]
 [ "${2##*/}" = "realm.toml" ]
 [ -s "$2" ]
+if grep -q 'broken-update' "$2"; then
+    printf 'could not start Realm fixture\n' >&2
+    exit 1
+fi
 printf '%s' "$$" > "$2.ready"
 `
 	for binary, script := range map[string]string{
@@ -286,6 +290,32 @@ printf '%s' "$$" > "$2.ready"
 	}
 	assertGraceful(first)
 	second := currentRealm()
+
+	rejected := testConfig("replacement-line")
+	rejected.RealmConfig = "broken-update"
+	rejected.PingTargets = map[string]string{"route": "localhost:1234"}
+	rejected.Version = proto.ConfigVersion(rejected)
+	if err := s.Apply(t.Context(), rejected); err == nil || !strings.Contains(err.Error(), "could not start Realm fixture") {
+		t.Fatalf("expected Realm startup failure, got %v", err)
+	}
+	assertGraceful(second)
+	second = currentRealm()
+	singboxProcess = activeProcess(t, s)
+	assertSavedConfig(t, s, config)
+	if data, err := os.ReadFile(filepath.Join(dir, "realm.toml")); err != nil || string(data) != config.RealmConfig {
+		t.Fatalf("failed Realm update lost the previous config: %q, %v", data, err)
+	}
+	if pings := s.pings.Load(); pings.Version != rejected.Version || pings.PingTargets["route"] != "localhost:1234" {
+		t.Fatalf("failed update lost diagnostic probe targets: %+v", pings)
+	}
+	execFailure := errors.New("fixture exec failed")
+	if err := s.restartAgent(func() error { return execFailure }); !errors.Is(err, execFailure) {
+		t.Fatalf("restart did not return the executable failure: %v", err)
+	}
+	assertGraceful(second)
+	second = currentRealm()
+	singboxProcess = activeProcess(t, s)
+
 	config = testConfig("line")
 	if err := s.Apply(t.Context(), config); err != nil || activeProcess(t, s) != singboxProcess {
 		t.Fatalf("clearing Realm interrupted sing-box: %v", err)
@@ -349,5 +379,38 @@ func TestExtractListenPortsAndEnsurePorts(t *testing.T) {
 	s.ensurePorts(t.Context(), []int{23451, 30443})
 	if len(opened) != 2 || opened[0] != 23451 || opened[1] != 30443 {
 		t.Fatalf("expected deduplicated port openings, got %v", opened)
+	}
+}
+
+func TestRecoveredRealmOpensFirewallPort(t *testing.T) {
+	dir := t.TempDir()
+	realm := filepath.Join(dir, "late-realm")
+	s, err := NewSupervisor(SupervisorOptions{StateDir: dir, RealmBin: realm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.mu.Lock()
+	s.openPort = func(_ context.Context, port int) error {
+		if port != 30443 {
+			t.Errorf("unexpected firewall port: %d", port)
+		}
+		return nil
+	}
+	s.mu.Unlock()
+	config := proto.ApplyConfig{SingboxConfig: json.RawMessage(`{"inbounds":[]}`),
+		RealmConfig: "[[endpoints]]\nlisten = \"[::]:30443\"\nremote = \"127.0.0.1:443\"\n"}
+	config.Version = proto.ConfigVersion(config)
+	if err := s.Apply(t.Context(), config); err == nil {
+		t.Fatal("expected initial startup to fail without the Realm executable")
+	}
+	if err := os.WriteFile(realm, []byte("#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.recoverServices(t.Context())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.realm.running() || !s.openedPorts[30443] {
+		t.Fatal("recovered Realm listener was not opened in the firewall")
 	}
 }

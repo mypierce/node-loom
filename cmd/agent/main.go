@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 
 	"pulse-relay/internal/agent"
+	"pulse-relay/internal/version"
 )
 
 func main() {
@@ -21,7 +23,12 @@ func main() {
 	singboxBin := flag.String("singbox-bin", "sing-box", "path to the sing-box executable")
 	realmBin := flag.String("realm-bin", "realm", "path to the realm executable")
 	sshPort := flag.Int("ssh-port", 22, "local SSH port for panel terminal sessions, or 0 to disable")
+	showVersion := flag.Bool("version", false, "print the Agent version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.Current())
+		return
+	}
 	if value := os.Getenv("NODELOOM_SSH_PORT"); value != "" {
 		explicit := false
 		flag.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "ssh-port" })

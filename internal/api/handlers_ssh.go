@@ -39,12 +39,17 @@ var sshBrowserUpgrader = websocket.Upgrader{
 
 func (s *server) consolePage(direct bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		origin, ok := panelOrigin("https://" + r.Host)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid console origin")
+			return
+		}
 		node, err := s.store.Node(r.Context(), r.PathValue("id"))
 		if err != nil {
 			handleDBError(w, err)
 			return
 		}
-		web.Console(w, r, node.Name, direct)
+		web.Console(w, r, node.Name, direct, "wss://"+strings.TrimPrefix(origin, "https://"))
 	}
 }
 

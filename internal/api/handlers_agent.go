@@ -20,6 +20,8 @@ import (
 
 var agentUpgrader = websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
 
+const geoIPRetryInterval = 2 * time.Minute
+
 func (s *server) agentNode(w http.ResponseWriter, r *http.Request) (db.Node, bool) {
 	auth := strings.Fields(r.Header.Get("Authorization"))
 	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") {
@@ -101,7 +103,18 @@ func (s *server) agent(w http.ResponseWriter, r *http.Request) {
 		<-pushDone
 	}()
 
+	var geoIPCheck time.Time
+	if needsNodeGeoIP(node) {
+		geoIPCheck = time.Now().Add(geoIPRetryInterval)
+	}
 	for {
+		if now := time.Now(); !geoIPCheck.IsZero() && !now.Before(geoIPCheck) {
+			if s.retryAgentGeoIP(r.Context(), node.ID, now) {
+				geoIPCheck = now.Add(geoIPRetryInterval)
+			} else {
+				geoIPCheck = time.Time{}
+			}
+		}
 		if err := conn.SetReadDeadline(time.Now().Add(proto.AgentTimeout)); err != nil {
 			return
 		}
@@ -140,12 +153,38 @@ func (s *server) registerAgent(ctx context.Context, node db.Node, conn *websocke
 		return nil, err
 	}
 	s.hub.ConfigChanged(entries...)
-	if (current.CountryCode == "" || current.ISP == "") && !s.geoAttempted[node.ID] &&
-		(geoip.PublicIP(report.IPv4).IsValid() || geoip.PublicIP(report.IPv6).IsValid()) {
-		s.geoAttempted[node.ID] = true
-		go s.backfillGeoIP(node.ID, report.IPv4, report.IPv6)
-	}
+	current.PublicIPv4, current.PublicIPv6 = report.IPv4, report.IPv6
+	s.scheduleGeoIP(current, time.Now())
 	return s.hub.Attach(node.ID, conn, report), nil
+}
+
+func needsNodeGeoIP(node db.Node) bool {
+	return node.CountryCode == "" || node.Country == "" || node.ISP == ""
+}
+
+func (s *server) retryAgentGeoIP(ctx context.Context, id string, now time.Time) bool {
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	node, err := s.store.Node(ctx, id)
+	if err != nil {
+		return !errors.Is(err, db.ErrNotFound)
+	}
+	return s.scheduleGeoIP(node, now)
+}
+
+// scheduleGeoIP requires topologyMu. A lookup has a shorter deadline than
+// the retry interval, so reconnecting cannot start another lookup early.
+func (s *server) scheduleGeoIP(node db.Node, now time.Time) bool {
+	if !needsNodeGeoIP(node) {
+		delete(s.geoRetryAfter, node.ID)
+		return false
+	}
+	if !now.Before(s.geoRetryAfter[node.ID]) &&
+		(geoip.PublicIP(node.PublicIPv4).IsValid() || geoip.PublicIP(node.PublicIPv6).IsValid()) {
+		s.geoRetryAfter[node.ID] = now.Add(geoIPRetryInterval)
+		go s.backfillGeoIP(node.ID, node.PublicIPv4, node.PublicIPv6)
+	}
+	return true
 }
 
 func (s *server) backfillGeoIP(id, ipv4, ipv6 string) {
@@ -153,8 +192,13 @@ func (s *server) backfillGeoIP(id, ipv4, ipv6 string) {
 	if location == (db.NodeGeoIP{}) {
 		return
 	}
-	if err := s.store.UpdateNodeGeoIP(s.ctx, id, location); err != nil &&
-		!errors.Is(err, db.ErrNotFound) && s.ctx.Err() == nil {
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	node, err := s.store.Node(s.ctx, id)
+	if err == nil && node.PublicIPv4 == ipv4 && node.PublicIPv6 == ipv6 {
+		err = s.store.UpdateNodeGeoIP(s.ctx, id, location)
+	}
+	if err != nil && !errors.Is(err, db.ErrNotFound) && s.ctx.Err() == nil {
 		slog.Warn("save node GeoIP", "node_id", id, "error", err)
 	}
 }
