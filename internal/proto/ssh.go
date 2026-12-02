@@ -4,10 +4,11 @@ const (
 	AgentSSHPath     = "/ws/agent/ssh"
 	SSHRequestHeader = "X-NodeLoom-SSH-Request"
 	TypeOpenSSH      = "open_ssh"
+	TypeOpenTerminal = "open_terminal"
 	SSHFrameLimit    = 128 << 10
 )
 
-type OpenSSH struct {
+type OpenConsole struct {
 	ID string `json:"id"`
 }
 
@@ -23,4 +24,8 @@ type SSHFrame struct {
 	Message     string `json:"message,omitempty"`
 	Rows        int    `json:"rows,omitempty"`
 	Cols        int    `json:"cols,omitempty"`
+}
+
+func (f SSHFrame) ValidSize() bool {
+	return f.Rows > 0 && f.Rows <= 256 && f.Cols > 0 && f.Cols <= 512
 }

@@ -14,28 +14,29 @@ import (
 	"pulse-relay/internal/sshconsole"
 )
 
-type sshAccess struct {
+type consoleAccess struct {
 	endpoint string
 	token    string
 	port     int
+	local    *localTerminal
 	slots    chan struct{}
 }
 
-func (a sshAccess) open(ctx context.Context, id string) {
-	if a.port == 0 || id == "" || len(id) > 128 {
+func (a consoleAccess) open(ctx context.Context, id string, direct bool) {
+	if id == "" || len(id) > 128 || (direct && a.local == nil) || (!direct && a.port == 0) {
 		return
 	}
 	select {
 	case a.slots <- struct{}{}:
 		go func() {
 			defer func() { <-a.slots }()
-			a.serve(ctx, id)
+			a.serve(ctx, id, direct)
 		}()
 	default:
 	}
 }
 
-func (a sshAccess) serve(ctx context.Context, id string) {
+func (a consoleAccess) serve(ctx context.Context, id string, direct bool) {
 	endpoint, err := url.Parse(a.endpoint)
 	if err != nil || endpoint.Scheme != "wss" {
 		return
@@ -56,6 +57,10 @@ func (a sshAccess) serve(ctx context.Context, id string) {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetReadLimit(proto.SSHFrameLimit)
+	if direct {
+		a.local.serve(ctx, conn)
+		return
+	}
 	port := strconv.Itoa(a.port)
 	tcpDialer := net.Dialer{Timeout: 3 * time.Second}
 	tcp, err := tcpDialer.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))

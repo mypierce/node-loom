@@ -226,7 +226,7 @@ esac
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- agent.Run(ctx, panel.URL, node.Token, "integration-agent", true, 0, agent.SupervisorOptions{StateDir: dir, SingboxBin: binary})
+		done <- agent.Run(ctx, panel.URL, node.Token, "integration-agent", true, 0, "", agent.SupervisorOptions{StateDir: dir, SingboxBin: binary})
 	}()
 	defer func() {
 		cancel()

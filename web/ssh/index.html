@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>{{.}} · SSH 终端 · Node-Loom</title>
+  <title>{{.Name}} · {{if .Direct}}在线终端{{else}}SSH 终端{{end}} · Node-Loom</title>
   <link rel="stylesheet" href="/assets/ssh/xterm.css">
   <link rel="stylesheet" href="/assets/ssh/terminal.css">
   <script defer src="/assets/ssh/xterm.js"></script>
   <script defer src="/assets/ssh/addon-fit.js"></script>
   <script defer src="/assets/ssh/terminal.js"></script>
 </head>
-<body>
+<body data-mode="{{if .Direct}}terminal{{else}}ssh{{end}}">
   <header>
     <div class="shell app-bar">
       <a class="brand" href="/"><span aria-hidden="true"></span>Node-Loom</a>
@@ -21,12 +21,16 @@
   <main class="shell workspace">
     <div class="session-bar">
       <div>
-        <p class="caption">SSH 终端</p>
-        <h1>{{.}}</h1>
+        <p class="caption">{{if .Direct}}在线终端{{else}}SSH 终端{{end}}</p>
+        <h1>{{.Name}}</h1>
         <p id="status" role="status">等待连接探针</p>
       </div>
-      <button id="disconnect" type="button" hidden>断开连接</button>
+      <div class="actions">
+        {{if .Direct}}<button id="connect" class="primary" type="button" hidden>重新连接</button>{{end}}
+        <button id="disconnect" type="button" hidden>断开连接</button>
+      </div>
     </div>
+    {{if not .Direct}}
     <form id="login" class="card" autocomplete="off">
       <div class="fields">
         <label>SSH 用户名<input id="user" type="text" maxlength="128" required placeholder="例如 root 或 ubuntu"></label>
@@ -48,7 +52,8 @@
       <code id="fingerprint"></code>
       <button class="primary" type="button" id="confirm">指纹一致，连接</button>
     </section>
-    <div class="terminal-frame" id="terminal" aria-label="SSH 终端输入与输出"></div>
+    {{end}}
+    <div class="terminal-frame" id="terminal" aria-label="终端输入与输出"></div>
   </main>
 </body>
 </html>

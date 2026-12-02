@@ -27,18 +27,18 @@ type Snapshot struct {
 }
 
 type nodeState struct {
-	conn           *websocket.Conn
-	lastSeen       time.Time
-	agent          *proto.Register
-	metrics        *proto.Metrics
-	traffic        *db.Traffic
-	configChanges  chan struct{}
-	sshRequests    chan proto.OpenSSH
-	configRevision uint64
-	configAcks     []configDelivery
-	syncStatus     string
-	syncVersion    string
-	syncError      string
+	conn            *websocket.Conn
+	lastSeen        time.Time
+	agent           *proto.Register
+	metrics         *proto.Metrics
+	traffic         *db.Traffic
+	configChanges   chan struct{}
+	consoleRequests chan proto.Message[proto.OpenConsole]
+	configRevision  uint64
+	configAcks      []configDelivery
+	syncStatus      string
+	syncVersion     string
+	syncError       string
 }
 
 type Hub struct {
@@ -70,9 +70,9 @@ func (h *Hub) Attach(id string, conn *websocket.Conn, registration proto.Registe
 	state.metrics = nil
 	state.lastSeen = time.Now().UTC()
 	state.configChanges = make(chan struct{}, 1)
-	state.sshRequests = nil
-	if registration.SSHAvailable {
-		state.sshRequests = make(chan proto.OpenSSH, 4)
+	state.consoleRequests = nil
+	if registration.SSHAvailable || registration.TerminalAvailable {
+		state.consoleRequests = make(chan proto.Message[proto.OpenConsole], 4)
 	}
 	state.configAcks = nil
 	state.queueConfig()
@@ -112,7 +112,7 @@ func (h *Hub) Detach(id string, conn *websocket.Conn) {
 	if state, ok := h.nodes[id]; ok && state.conn == conn {
 		state.conn = nil
 		state.configChanges = nil
-		state.sshRequests = nil
+		state.consoleRequests = nil
 		state.configAcks = nil
 		h.nodes[id] = state
 	}
@@ -138,7 +138,7 @@ func (h *Hub) Close() {
 			connections = append(connections, state.conn)
 			state.conn = nil
 			state.configChanges = nil
-			state.sshRequests = nil
+			state.consoleRequests = nil
 			state.configAcks = nil
 			h.nodes[id] = state
 		}

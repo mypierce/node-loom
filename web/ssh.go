@@ -11,7 +11,7 @@ var sshFiles embed.FS
 
 var sshHTML = template.Must(template.ParseFS(sshFiles, "ssh/index.html"))
 
-func SSHTerminal(w http.ResponseWriter, r *http.Request, nodeName string) {
+func Console(w http.ResponseWriter, r *http.Request, nodeName string, direct bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -20,7 +20,10 @@ func SSHTerminal(w http.ResponseWriter, r *http.Request, nodeName string) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://"+r.Host+"; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 	if r.Method != http.MethodHead {
-		_ = sshHTML.Execute(w, nodeName)
+		_ = sshHTML.Execute(w, struct {
+			Name   string
+			Direct bool
+		}{nodeName, direct})
 	}
 }
 

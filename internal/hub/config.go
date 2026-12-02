@@ -53,16 +53,28 @@ func (h *Hub) ConfigChanged(ids ...string) {
 	}
 }
 
-// RequestSSH queues an SSH session on the node's current control connection.
-func (h *Hub) RequestSSH(id string, request proto.OpenSSH) bool {
+// RequestConsole queues a session on the node's current control connection.
+func (h *Hub) RequestConsole(id string, kind string, request proto.OpenConsole) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	state := h.nodes[id]
-	if state.conn == nil || time.Since(state.lastSeen) >= proto.AgentTimeout {
+	if state.conn == nil || state.agent == nil || time.Since(state.lastSeen) >= proto.AgentTimeout {
+		return false
+	}
+	switch kind {
+	case proto.TypeOpenSSH:
+		if !state.agent.SSHAvailable {
+			return false
+		}
+	case proto.TypeOpenTerminal:
+		if !state.agent.TerminalAvailable {
+			return false
+		}
+	default:
 		return false
 	}
 	select {
-	case state.sshRequests <- request:
+	case state.consoleRequests <- proto.Message[proto.OpenConsole]{Type: kind, Data: request}:
 		return true
 	default:
 		return false
@@ -86,8 +98,8 @@ func (h *Hub) PushConfigs(ctx context.Context, id string, conn *websocket.Conn, 
 		case <-updateRetry:
 			sendUpdate()
 			continue
-		case open := <-state.sshRequests:
-			if !writeControlData(conn, proto.Message[proto.OpenSSH]{Type: proto.TypeOpenSSH, Data: open}) {
+		case open := <-state.consoleRequests:
+			if !writeControlData(conn, open) {
 				return
 			}
 			continue

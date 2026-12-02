@@ -26,18 +26,19 @@ type Message[T any] struct {
 }
 
 type Register struct {
-	Hostname       string `json:"hostname"`
-	OS             string `json:"os"`
-	Arch           string `json:"arch"`
-	IPv4           string `json:"ipv4"`
-	IPv6           string `json:"ipv6"`
-	LocalIPv4      string `json:"local_ipv4,omitempty"`
-	SingboxVersion string `json:"singbox_version"`
-	RealmVersion   string `json:"realm_version"`
-	AgentVersion   string `json:"agent_version,omitempty"`
-	AgentSHA256    string `json:"agent_sha256,omitempty"`
-	SecureUpdates  bool   `json:"secure_updates,omitempty"`
-	SSHAvailable   bool   `json:"ssh_available,omitempty"`
+	Hostname          string `json:"hostname"`
+	OS                string `json:"os"`
+	Arch              string `json:"arch"`
+	IPv4              string `json:"ipv4"`
+	IPv6              string `json:"ipv6"`
+	LocalIPv4         string `json:"local_ipv4,omitempty"`
+	SingboxVersion    string `json:"singbox_version"`
+	RealmVersion      string `json:"realm_version"`
+	AgentVersion      string `json:"agent_version,omitempty"`
+	AgentSHA256       string `json:"agent_sha256,omitempty"`
+	SecureUpdates     bool   `json:"secure_updates,omitempty"`
+	SSHAvailable      bool   `json:"ssh_available,omitempty"`
+	TerminalAvailable bool   `json:"terminal_available,omitempty"`
 }
 
 type UpdateAgent struct {

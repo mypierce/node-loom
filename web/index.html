@@ -249,6 +249,10 @@
                   <details class="action-menu" @click.outside="$el.open = false" @keydown.escape.stop="closeActionMenu($el)">
                     <summary class="button small" :aria-label="node.name + ' 的更多操作'">更多 <span aria-hidden="true">⌄</span></summary>
                     <div class="menu-popup" @click="closeActionMenu($el.parentElement)">
+                      <a x-show="node.online && node.agent?.terminal_available" :href="'/nodes/' + encodeURIComponent(node.id) + '/terminal'"
+                         target="_blank" rel="noopener">在线终端</a>
+                      <button x-show="!node.online || !node.agent?.terminal_available" type="button" disabled
+                              title="需要在线探针，并在节点本机设置 NODELOOM_TERMINAL_USER">在线终端</button>
                       <a x-show="node.online && node.agent?.ssh_available" :href="'/nodes/' + encodeURIComponent(node.id) + '/ssh'"
                          target="_blank" rel="noopener">SSH 终端</a>
                       <button x-show="!node.online || !node.agent?.ssh_available" type="button" disabled

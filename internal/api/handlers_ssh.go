@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -36,16 +37,24 @@ var sshBrowserUpgrader = websocket.Upgrader{
 	},
 }
 
-func (s *server) sshPage(w http.ResponseWriter, r *http.Request) {
-	node, err := s.store.Node(r.Context(), r.PathValue("id"))
-	if err != nil {
-		handleDBError(w, err)
-		return
+func (s *server) consolePage(direct bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		node, err := s.store.Node(r.Context(), r.PathValue("id"))
+		if err != nil {
+			handleDBError(w, err)
+			return
+		}
+		web.Console(w, r, node.Name, direct)
 	}
-	web.SSHTerminal(w, r, node.Name)
 }
 
-func (s *server) browserSSH(w http.ResponseWriter, r *http.Request) {
+func (s *server) browserConsole(direct bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.openBrowserConsole(w, r, direct)
+	}
+}
+
+func (s *server) openBrowserConsole(w http.ResponseWriter, r *http.Request, direct bool) {
 	nodeID := r.PathValue("id")
 	if _, err := s.store.Node(r.Context(), nodeID); err != nil {
 		handleDBError(w, err)
@@ -76,8 +85,12 @@ func (s *server) browserSSH(w http.ResponseWriter, r *http.Request) {
 		delete(s.ssh.pending, requestID)
 		s.ssh.mu.Unlock()
 	}()
-	if s.hub == nil || !s.hub.RequestSSH(nodeID, proto.OpenSSH{ID: requestID}) {
-		sendSSHError(browser, "探针离线、忙碌，或尚未启用 SSH 终端")
+	kind, label := proto.TypeOpenSSH, "SSH 终端"
+	if direct {
+		kind, label = proto.TypeOpenTerminal, "在线终端"
+	}
+	if s.hub == nil || !s.hub.RequestConsole(nodeID, kind, proto.OpenConsole{ID: requestID}) {
+		sendSSHError(browser, "探针离线、忙碌，或尚未启用"+label)
 		return
 	}
 
@@ -86,10 +99,10 @@ func (s *server) browserSSH(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-ctx.Done():
 	case <-wait.C:
-		sendSSHError(browser, "等待探针连接 SSH 终端超时")
+		sendSSHError(browser, "等待探针连接"+label+"超时")
 	case agent := <-pending.ready:
 		defer agent.Close()
-		s.serveSSH(ctx, r, browser, agent)
+		s.serveConsole(ctx, r, browser, agent, direct)
 	}
 }
 
@@ -130,7 +143,7 @@ func sendSSHError(conn *websocket.Conn, message string) {
 	_ = conn.WriteJSON(proto.SSHFrame{Type: "error", Message: message})
 }
 
-func (s *server) serveSSH(ctx context.Context, r *http.Request, browser, agent *websocket.Conn) {
+func (s *server) serveConsole(ctx context.Context, r *http.Request, browser, agent *websocket.Conn, direct bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() {
@@ -141,20 +154,36 @@ func (s *server) serveSSH(ctx context.Context, r *http.Request, browser, agent *
 	_ = agent.SetReadDeadline(time.Now().Add(8 * time.Second))
 	var ready proto.SSHFrame
 	if err := agent.ReadJSON(&ready); err != nil {
-		sendSSHError(browser, "探针未能连接本机 SSH 服务")
+		sendSSHError(browser, "探针未能建立终端连接")
 		return
 	}
 	if ready.Type != "ready" {
 		if ready.Type == "error" && len(ready.Message) <= 200 {
 			sendSSHError(browser, ready.Message)
 		} else {
-			sendSSHError(browser, "探针返回了无效的 SSH 通道状态")
+			sendSSHError(browser, "探针返回了无效的终端通道状态")
 		}
 		return
 	}
 	_ = agent.SetReadDeadline(time.Time{})
 	go s.watchSSH(ctx, cancel, r, browser, agent)
+	if direct {
+		slog.Info("opened online terminal tunnel", "node_id", r.PathValue("id"))
+		go relayTerminal(browser, agent, cancel)
+		relayTerminal(agent, browser, cancel)
+		return
+	}
 	_ = sshconsole.Run(ctx, browser, sshconsole.NewStream(agent))
+}
+
+func relayTerminal(from, to *websocket.Conn, cancel context.CancelFunc) {
+	defer cancel()
+	for {
+		kind, data, err := from.ReadMessage()
+		if err != nil || to.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil || to.WriteMessage(kind, data) != nil {
+			return
+		}
+	}
 }
 
 func (s *server) watchSSH(ctx context.Context, cancel context.CancelFunc, r *http.Request, browser, agent *websocket.Conn) {

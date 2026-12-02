@@ -59,6 +59,17 @@ services:
 
 探针默认连接本机端口 22。使用自定义 SSH 端口时，在 Agent 服务环境中设置 `NODELOOM_SSH_PORT` 并重启服务。设为 `0` 可关闭该节点的网页终端。
 
+## 点开即用的在线终端
+
+在 Linux 节点的 Agent 服务环境中设置 `NODELOOM_TERMINAL_USER=ubuntu`，将 `ubuntu` 换成该节点已有的普通账户，再重启 Agent。通过 HTTPS 登录面板后，点击该节点的「更多」→「在线终端」即可进入所选账户的本地终端。该入口沿用 Agent 的 WSS 连接和面板会话，不需要节点运行 SSH 服务。清除该环境变量并重启即可关闭入口。
+
+使用 systemd 的节点可以运行 `sudo systemctl edit nodeloom-agent`，保存以下配置后执行 `sudo systemctl restart nodeloom-agent`。
+
+```ini
+[Service]
+Environment=NODELOOM_TERMINAL_USER=ubuntu
+```
+
 ## 本地编译与测试
 
 ```bash

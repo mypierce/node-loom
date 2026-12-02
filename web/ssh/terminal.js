@@ -13,6 +13,8 @@ const frame = byId('terminal');
 const nodePath = location.pathname.split('/')[2];
 const pinKey = 'nodeloom:ssh-host-key:' + nodePath;
 const secure = location.protocol === 'https:';
+const direct = document.body.dataset.mode === 'terminal';
+const label = direct ? '在线终端' : 'SSH 终端';
 
 const terminal = new Terminal({
   cursorBlink: true,
@@ -56,7 +58,7 @@ function clearCredentials() {
   for (const id of ['password', 'key', 'passphrase']) byId(id).value = '';
 }
 
-method.addEventListener('change', () => {
+method?.addEventListener('change', () => {
   const key = method.value === 'key';
   byId('key-fields').hidden = !key;
   byId('password-field').hidden = key;
@@ -67,7 +69,7 @@ method.addEventListener('change', () => {
   clearCredentials();
 });
 
-forget.addEventListener('click', () => {
+forget?.addEventListener('click', () => {
   try { localStorage.removeItem(pinKey); }
   catch { /* No stored key to remove. */ }
   forget.hidden = true;
@@ -75,34 +77,39 @@ forget.addEventListener('click', () => {
 });
 
 disconnect.addEventListener('click', () => socket?.close());
-byId('confirm').addEventListener('click', () => {
+byId('confirm')?.addEventListener('click', () => {
   if (socket?.readyState !== WebSocket.OPEN || !verifiedKey) return;
   socket.send(JSON.stringify({ type: 'confirm', fingerprint: verifiedKey }));
   trust.hidden = true;
   setStatus('正在登录 SSH');
 });
 
-login.addEventListener('submit', event => {
+login?.addEventListener('submit', event => {
   event.preventDefault();
+  const credentials = { user: byId('user').value.trim(), fingerprint: savedKey() };
+  if (method.value === 'password') credentials.password = byId('password').value;
+  else {
+    credentials.private_key = byId('key').value;
+    credentials.passphrase = byId('passphrase').value;
+  }
+  clearCredentials();
+  openConsole(credentials);
+});
+
+function openConsole(request = {}) {
   if (!secure || socket) return;
   fit.fit();
   terminal.reset();
   connected = false;
   verifiedKey = '';
   connect.disabled = true;
+  if (direct) connect.hidden = true;
   disconnect.hidden = false;
-  forget.hidden = true;
+  if (forget) forget.hidden = true;
   setStatus('正在建立探针连接');
-  const request = {
-    type: 'login', user: byId('user').value.trim(), fingerprint: savedKey(), ...size(),
-  };
-  if (method.value === 'password') request.password = byId('password').value;
-  else {
-    request.private_key = byId('key').value;
-    request.passphrase = byId('passphrase').value;
-  }
-  clearCredentials();
-  const path = 'wss://' + location.host + '/api/nodes/' + nodePath + '/ssh/socket';
+  request.type = direct ? 'start' : 'login';
+  Object.assign(request, size());
+  const path = 'wss://' + location.host + '/api/nodes/' + nodePath + (direct ? '/terminal/socket' : '/ssh/socket');
   socket = new WebSocket(path);
   socket.binaryType = 'arraybuffer';
   socket.addEventListener('open', () => {
@@ -119,6 +126,7 @@ login.addEventListener('submit', event => {
     const message = JSON.parse(event.data);
     switch (message.type) {
       case 'fingerprint':
+        if (direct) break;
         verifiedKey = message.fingerprint;
         fingerprint.textContent = verifiedKey;
         trust.hidden = false;
@@ -129,18 +137,18 @@ login.addEventListener('submit', event => {
       case 'connected':
         if (verifiedKey) rememberKey(verifiedKey);
         connected = true;
-        trust.hidden = login.hidden = true;
-        setStatus('已通过探针连接 SSH');
+        if (login) trust.hidden = login.hidden = true;
+        setStatus(direct ? '已通过探针进入终端' : '已通过探针连接 SSH');
         fit.fit();
         terminal.focus();
         break;
       case 'error':
-        setStatus(message.message || 'SSH 会话出错', true);
+        setStatus(message.message || label + '会话出错', true);
         break;
     }
   });
   socket.addEventListener('error', () => {
-    if (!status.hasAttribute('data-error')) setStatus('无法建立 SSH 连接，请检查面板登录状态和探针在线状态', true);
+    if (!status.hasAttribute('data-error')) setStatus('无法连接' + label + '，请检查面板登录状态和探针在线状态', true);
   });
   socket.addEventListener('close', () => {
     delete request.password;
@@ -148,18 +156,23 @@ login.addEventListener('submit', event => {
     delete request.passphrase;
     connected = false;
     socket = null;
-    connect.disabled = login.hidden = false;
-    trust.hidden = disconnect.hidden = true;
-    forget.hidden = !savedKey();
-    if (!status.hasAttribute('data-error')) setStatus('SSH 会话已断开');
+    connect.disabled = false;
+    disconnect.hidden = true;
+    if (direct) connect.hidden = false;
+    else {
+      login.hidden = false;
+      trust.hidden = true;
+      forget.hidden = !savedKey();
+    }
+    if (!status.hasAttribute('data-error')) setStatus(label + '已断开');
   }, { once: true });
-});
+}
 
 terminal.onData(data => {
   if (!connected || socket?.readyState !== WebSocket.OPEN) return;
   const bytes = encoder.encode(data);
   if (socket.bufferedAmount + bytes.length > 1024 * 1024) {
-    setStatus('SSH 输入积压，连接已断开', true);
+    setStatus('终端输入积压，连接已断开', true);
     socket.close();
     return;
   }
@@ -171,6 +184,9 @@ terminal.onResize(() => {
   if (connected && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'resize', ...size() }));
 });
 window.addEventListener('pagehide', () => socket?.close());
-forget.hidden = !savedKey();
-if (secure) connect.disabled = false;
-else setStatus('请通过面板的 HTTPS 地址打开 SSH 终端', true);
+if (forget) forget.hidden = !savedKey();
+if (direct) connect.addEventListener('click', () => openConsole());
+if (secure) {
+  connect.disabled = false;
+  if (direct) openConsole();
+} else setStatus('请通过面板的 HTTPS 地址打开' + label, true);

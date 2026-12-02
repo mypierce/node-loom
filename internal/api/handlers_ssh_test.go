@@ -67,11 +67,11 @@ func TestSSHBridgeRequiresPanelSessionOriginAndMatchingAgent(t *testing.T) {
 	auth := http.Header{"Authorization": {"Bearer " + node.Token}}
 	control := dial(proto.AgentPath, auth, 101)
 	sendWS(t, control, proto.Message[proto.Register]{Type: proto.TypeRegister, Data: proto.Register{
-		Hostname: "target", OS: "linux", Arch: "arm64", SSHAvailable: true,
+		Hostname: "target", OS: "linux", Arch: "arm64", SSHAvailable: true, TerminalAvailable: true,
 	}})
 	readApply(t, control)
 	browser := dial(terminal, http.Header{"Origin": {secure.URL}, "Cookie": {cookie}}, 101)
-	var request proto.Message[proto.OpenSSH]
+	var request proto.Message[proto.OpenConsole]
 	if err := control.ReadJSON(&request); err != nil || request.Type != proto.TypeOpenSSH || request.Data.ID == "" {
 		t.Fatalf("open SSH request not sent on control socket: %v", err)
 	}
@@ -117,6 +117,33 @@ func TestSSHBridgeRequiresPanelSessionOriginAndMatchingAgent(t *testing.T) {
 	case <-tunnelDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("SSH tunnel remained open after the browser disconnected")
+	}
+
+	page = doRequest(t, secure, "GET", "/nodes/"+node.ID+"/terminal", "", session, 200)
+	if body := string(readResponse(t, page)); !strings.Contains(body, `data-mode="terminal"`) || strings.Contains(body, `id="password"`) {
+		t.Fatal("online terminal should open without an SSH login form")
+	}
+	control.SetReadDeadline(time.Now().Add(5 * time.Second))
+	browserTerminal := dial("/api/nodes/"+node.ID+"/terminal/socket", http.Header{
+		"Origin": {secure.URL}, "Cookie": {cookie},
+	}, 101)
+	if err := control.ReadJSON(&request); err != nil || request.Type != proto.TypeOpenTerminal || request.Data.ID == "" {
+		t.Fatalf("online terminal request not sent on control socket: %v", err)
+	}
+	auth.Set(proto.SSHRequestHeader, request.Data.ID)
+	terminalTunnel := dial(proto.AgentSSHPath, auth, 101)
+	sendWS(t, terminalTunnel, proto.SSHFrame{Type: "ready"})
+	start := proto.SSHFrame{Type: "start", Rows: 20, Cols: 80}
+	sendWS(t, browserTerminal, start)
+	var forwarded proto.SSHFrame
+	if err := terminalTunnel.ReadJSON(&forwarded); err != nil || forwarded != start {
+		t.Fatalf("online terminal start did not reach the agent: %v", err)
+	}
+	if err := terminalTunnel.WriteMessage(websocket.BinaryMessage, []byte("local PTY output")); err != nil {
+		t.Fatal(err)
+	}
+	if kind, data, err := browserTerminal.ReadMessage(); err != nil || kind != websocket.BinaryMessage || string(data) != "local PTY output" {
+		t.Fatalf("online terminal output did not reach the browser: %v", err)
 	}
 }
 

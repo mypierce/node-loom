@@ -47,7 +47,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := agent.Run(ctx, *server, *token, *name, *allowInsecure, *sshPort, agent.SupervisorOptions{StateDir: *stateDir, SingboxBin: *singboxBin, RealmBin: *realmBin}); err != nil {
+	if err := agent.Run(ctx, *server, *token, *name, *allowInsecure, *sshPort, os.Getenv("NODELOOM_TERMINAL_USER"),
+		agent.SupervisorOptions{StateDir: *stateDir, SingboxBin: *singboxBin, RealmBin: *realmBin}); err != nil {
 		slog.Error("agent failed", "error", err)
 		os.Exit(1)
 	}

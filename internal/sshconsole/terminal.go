@@ -29,7 +29,7 @@ func Run(ctx context.Context, conn *websocket.Conn, tcp net.Conn) (result error)
 	}()
 	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	login, err := readSSHFrame(conn)
-	if err != nil || login.Type != "login" || !validTerminalSize(login) {
+	if err != nil || login.Type != "login" || !login.ValidSize() {
 		return errors.New("无效的 SSH 登录请求")
 	}
 	config, err := sshLoginConfig(login)
@@ -142,7 +142,7 @@ func receiveSSHInput(conn *websocket.Conn, input io.Writer, session *ssh.Session
 		}
 		var frame proto.SSHFrame
 		if kind != websocket.TextMessage || json.Unmarshal(data, &frame) != nil ||
-			frame.Type != "resize" || !validTerminalSize(frame) {
+			frame.Type != "resize" || !frame.ValidSize() {
 			return
 		}
 		if err := session.WindowChange(frame.Rows, frame.Cols); err != nil {
@@ -161,10 +161,6 @@ func readSSHFrame(conn *websocket.Conn) (proto.SSHFrame, error) {
 		return frame, errors.New("expected SSH control frame")
 	}
 	return frame, json.Unmarshal(data, &frame)
-}
-
-func validTerminalSize(frame proto.SSHFrame) bool {
-	return frame.Rows > 0 && frame.Rows <= 256 && frame.Cols > 0 && frame.Cols <= 512
 }
 
 type sshOutput struct {
