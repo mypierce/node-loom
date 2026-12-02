@@ -258,7 +258,7 @@ func TestMixedExternalSubscription(t *testing.T) {
 	direct := inputs.Routes[3]
 	direct.ID, direct.Name, direct.EntryExternalID = "direct", "VLESS direct", landing.ID
 	inputs.Routes = append(inputs.Routes, direct)
-	body, err := CompileClashSubscription(inputs)
+	body, err := CompileClashSubscription(inputs, ClashBasicRules)
 	if err != nil {
 		t.Fatal(err)
 	}

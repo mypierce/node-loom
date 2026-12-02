@@ -1,8 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -25,7 +27,7 @@ func (s *server) subscription(w http.ResponseWriter, r *http.Request) {
 			handleDBError(w, err)
 			return
 		}
-		serveSubscription(w, r.URL.Query().Get("target"), inputs, expiresAt)
+		serveSubscription(w, r, inputs, expiresAt)
 		return
 	}
 	token, err := s.store.Setting(ctx, db.SubToken)
@@ -42,12 +44,19 @@ func (s *server) subscription(w http.ResponseWriter, r *http.Request) {
 		handleDBError(w, err)
 		return
 	}
-	serveSubscription(w, r.URL.Query().Get("target"), inputs, 0)
+	serveSubscription(w, r, inputs, 0)
 }
 
-func serveSubscription(w http.ResponseWriter, target string, inputs db.SubscriptionInputs, expiresAt int64) {
+func serveSubscription(w http.ResponseWriter, r *http.Request, inputs db.SubscriptionInputs, expiresAt int64) {
+	query := r.URL.Query()
+	target := query.Get("target")
 	if target != "clash" && target != "v2ray" {
 		writeError(w, http.StatusBadRequest, "target must be clash or v2ray")
+		return
+	}
+	ruleMode := compiler.ClashRuleMode(query.Get("rules"))
+	if ruleMode != compiler.ClashBasicRules && (target != "clash" || ruleMode != compiler.ClashCNSplitRules) {
+		writeError(w, http.StatusBadRequest, "rules must be cn-split and is only supported for clash")
 		return
 	}
 	var err error
@@ -55,7 +64,7 @@ func serveSubscription(w http.ResponseWriter, target string, inputs db.Subscript
 	var meta compiler.SubscriptionMetadata
 	contentType := "text/yaml; charset=utf-8"
 	if target == "clash" {
-		body, err = compiler.CompileClashSubscription(inputs)
+		body, err = compiler.CompileClashSubscription(inputs, ruleMode)
 	} else {
 		body, meta, err = compiler.CompileURISubscription(inputs)
 		contentType = "text/plain; charset=utf-8"
@@ -66,6 +75,16 @@ func serveSubscription(w http.ResponseWriter, target string, inputs db.Subscript
 		return
 	}
 	if target == "clash" {
+		// Clash Party uses the filename as the profile name. Give distinct links
+		// distinct names without exposing their bearer tokens or share labels.
+		label := "Node-Loom"
+		token := r.PathValue("sub_token")
+		if strings.HasPrefix(token, db.SubscriptionShareTokenPrefix) {
+			label = "Node-Loom-Share"
+		}
+		fingerprint := sha256.Sum256([]byte(token))
+		filename := fmt.Sprintf("%s-%x.yaml", label, fingerprint[:6])
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 		w.Header().Set("Subscription-Userinfo", "upload=0; download=0; total=0; expire="+strconv.FormatInt(expiresAt, 10))
 		w.Header().Set("Profile-Update-Interval", "24")
 	} else {

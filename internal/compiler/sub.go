@@ -206,9 +206,11 @@ func PreviewSubscription(inputs db.SubscriptionInputs) []PublishedRoute {
 }
 
 type clashSubscription struct {
-	Proxies []map[string]any `yaml:"proxies"`
-	Groups  []clashGroup     `yaml:"proxy-groups"`
-	Rules   []string         `yaml:"rules"`
+	Mode          string                       `yaml:"mode,omitempty"`
+	Proxies       []map[string]any             `yaml:"proxies"`
+	Groups        []clashGroup                 `yaml:"proxy-groups"`
+	RuleProviders map[string]clashRuleProvider `yaml:"rule-providers,omitempty"`
+	Rules         []string                     `yaml:"rules"`
 }
 
 type clashGroup struct {
@@ -219,8 +221,24 @@ type clashGroup struct {
 	Interval int      `yaml:"interval,omitempty"`
 }
 
+type ClashRuleMode string
+
+const (
+	ClashBasicRules   ClashRuleMode = ""
+	ClashCNSplitRules ClashRuleMode = "cn-split"
+)
+
+type clashRuleProvider struct {
+	Type     string `yaml:"type"`
+	Behavior string `yaml:"behavior"`
+	Format   string `yaml:"format"`
+	URL      string `yaml:"url"`
+	Interval int    `yaml:"interval"`
+	Proxy    string `yaml:"proxy"`
+}
+
 // CompileClashSubscription exports selectable routes and their Mihomo dialers.
-func CompileClashSubscription(inputs db.SubscriptionInputs) ([]byte, error) {
+func CompileClashSubscription(inputs db.SubscriptionInputs, ruleMode ClashRuleMode) ([]byte, error) {
 	routes, names := subscriptionRoutes(inputs)
 	proxies := make([]map[string]any, 0, len(routes))
 	selectable := make([]string, 0, len(routes))
@@ -256,13 +274,33 @@ func CompileClashSubscription(inputs db.SubscriptionInputs) ([]byte, error) {
 		groups = []clashGroup{selection, {Name: testGroup, Type: "url-test", Proxies: selectable,
 			URL: "https://cp.cloudflare.com/generate_204", Interval: 300}}
 	}
-	return yaml.Marshal(clashSubscription{Proxies: proxies, Groups: groups, Rules: []string{
+	profile := clashSubscription{Proxies: proxies, Groups: groups, Rules: []string{
 		"DOMAIN,localhost,DIRECT", "DOMAIN-SUFFIX,local,DIRECT",
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve", "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
 		"IP-CIDR6,::1/128,DIRECT,no-resolve", "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
-		"MATCH," + selectGroup,
-	}})
+	}}
+	if ruleMode == ClashCNSplitRules && len(selectable) > 0 {
+		const base = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/"
+		provider := func(behavior, file string) clashRuleProvider {
+			return clashRuleProvider{Type: "http", Behavior: behavior, Format: "mrs", URL: base + file, Interval: 86400, Proxy: selectGroup}
+		}
+		profile.Mode = "rule"
+		profile.RuleProviders = map[string]clashRuleProvider{
+			"nodeloom-non-cn-domains": provider("domain", "geosite/geolocation-!cn.mrs"),
+			"nodeloom-cn-domains":     provider("domain", "geosite/cn.mrs"),
+			"nodeloom-cn-ips":         provider("ipcidr", "geoip/cn.mrs"),
+		}
+		profile.Rules = append(profile.Rules,
+			"DOMAIN-SUFFIX,home.arpa,DIRECT", "DOMAIN-SUFFIX,lan,DIRECT",
+			"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve", "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+			"RULE-SET,nodeloom-non-cn-domains,"+selectGroup,
+			"RULE-SET,nodeloom-cn-domains,DIRECT",
+			"RULE-SET,nodeloom-cn-ips,DIRECT,no-resolve",
+		)
+	}
+	profile.Rules = append(profile.Rules, "MATCH,"+selectGroup)
+	return yaml.Marshal(profile)
 }
 
 func clashProxy(name string, endpoint subscriptionEndpoint) (map[string]any, error) {
@@ -418,7 +456,7 @@ func CompileRouteExport(inputs db.SubscriptionInputs, routeID string) (RouteExpo
 		}
 		links = append(links, item)
 	}
-	clashYAML, err := CompileClashSubscription(single)
+	clashYAML, err := CompileClashSubscription(single, ClashBasicRules)
 	if err != nil {
 		return RouteExport{}, err
 	}

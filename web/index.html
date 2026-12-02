@@ -473,9 +473,15 @@
             <button class="button danger" type="button" :disabled="busy" @click="show('rotate-sub-token')">重置订阅密钥</button>
           </div>
           <div>
-            <label for="clash-subscription-url">Clash / Mihomo</label>
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <label for="clash-subscription-url">Clash / Mihomo</label>
+              <select aria-label="全量 Clash 订阅分流规则" class="field max-w-52" x-model="clashRules">
+                <option value="cn-split">在线分流（国内直连）</option>
+                <option value="">基础规则</option>
+              </select>
+            </div>
             <div class="flex items-end gap-2">
-              <input id="clash-subscription-url" x-ref="clashURL" class="field mono min-w-0" type="text" readonly :value="subscriptionURL('clash')">
+              <input id="clash-subscription-url" x-ref="clashURL" class="field mono min-w-0" type="text" readonly :value="subscriptionURL('clash', settings?.sub_token, clashRules)">
               <button class="button shrink-0" type="button" aria-label="复制 Clash / Mihomo 订阅地址" @click="copySubscription($refs.clashURL)">复制</button>
             </div>
           </div>
@@ -969,9 +975,15 @@
       <button class="button" type="button" x-show="!busy && !shareToken" @click="openShareLinks(shareTarget)">重试</button>
       <div class="space-y-3" x-show="shareToken">
         <div>
-          <label for="personal-clash-link">Clash / Mihomo</label>
+          <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <label for="personal-clash-link">Clash / Mihomo</label>
+            <select aria-label="个人 Clash 订阅分流规则" class="field max-w-52" x-model="shareClashRules">
+              <option value="cn-split">在线分流（国内直连）</option>
+              <option value="">基础规则</option>
+            </select>
+          </div>
           <div class="flex items-end gap-2">
-            <input id="personal-clash-link" class="field mono min-w-0" type="text" x-ref="personalClash" readonly :value="subscriptionURL('clash', shareToken)">
+            <input id="personal-clash-link" class="field mono min-w-0" type="text" x-ref="personalClash" readonly :value="subscriptionURL('clash', shareToken, shareClashRules)">
             <button class="button shrink-0" type="button" aria-label="复制个人 Clash 订阅" @click="copyShareLink($refs.personalClash)">复制</button>
           </div>
         </div>
@@ -1165,6 +1177,7 @@
         },
         viewTitles: { nodes: '探针总览', routes: '链路编排', external: '外部资源', subscriptions: '订阅中心' },
         settings: null, panelURLDraft: '', settingsStatus: '', subscriptionStatus: '', publishedRoutes: null,
+        clashRules: 'cn-split', shareClashRules: 'cn-split',
         enrollRole: 'both', enrollName: '',
         shares: null, shareDraft: emptyShare(), shareExpiry: '', shareRouteID: '', shareRoutes: [], shareRoutesLoaded: false,
         shareTarget: null, shareToken: '', shareCopyStatus: '',
@@ -1648,8 +1661,11 @@
           this.publishedRoutes = null;
           this.shares = null;
         },
-        subscriptionURL(target, token = this.settings?.sub_token) {
-          return token ? this.panelOrigin + '/sub/' + encodeURIComponent(token) + '?target=' + target : '';
+        subscriptionURL(target, token = this.settings?.sub_token, rules = '') {
+          if (!token) return '';
+          const query = new URLSearchParams({ target });
+          if (target === 'clash' && rules) query.set('rules', rules);
+          return this.panelOrigin + '/sub/' + encodeURIComponent(token) + '?' + query;
         },
         saveSettings() {
           return this.action(async () => {

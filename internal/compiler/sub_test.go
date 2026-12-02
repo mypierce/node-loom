@@ -185,7 +185,7 @@ func TestClashSubscriptionDeduplicatesDialersAndDisambiguatesNames(t *testing.T)
 
 func readClashSubscription(t *testing.T, inputs db.SubscriptionInputs) clashSubscription {
 	t.Helper()
-	data, err := CompileClashSubscription(inputs)
+	data, err := CompileClashSubscription(inputs, ClashBasicRules)
 	if err != nil {
 		t.Fatal(err)
 	}

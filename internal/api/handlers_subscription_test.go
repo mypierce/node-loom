@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,6 +44,8 @@ func TestSubscriptionAPIAndTokenRotation(t *testing.T) {
 	}
 	path := "/sub/" + settings.SubToken
 	doRequest(t, panel, "GET", path+"?target=other", "", nil, 400).Body.Close()
+	doRequest(t, panel, "GET", path+"?target=clash&rules=unknown", "", nil, 400).Body.Close()
+	doRequest(t, panel, "GET", path+"?target=v2ray&rules=cn-split", "", nil, 400).Body.Close()
 
 	entry, entryInbound := createRouteNode(t, store, "Entry", 8443)
 	landing, landingInbound := createRouteNode(t, store, "Landing", 443)
@@ -71,19 +74,48 @@ func TestSubscriptionAPIAndTokenRotation(t *testing.T) {
 	}
 
 	response := doRequest(t, panel, "GET", path+"?target=clash", "", nil, 200)
+	filename := response.Header.Get("Content-Disposition")
 	if response.Header.Get("Content-Type") != "text/yaml; charset=utf-8" || response.Header.Get("Subscription-Userinfo") == "" ||
+		!strings.HasPrefix(filename, `attachment; filename="Node-Loom-`) || !strings.HasSuffix(filename, `.yaml"`) ||
+		strings.Contains(filename, settings.SubToken) ||
 		response.Header.Get("Profile-Update-Interval") != "24" || response.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("Clash headers = %v", response.Header)
 	}
-	var profile struct {
-		Proxies []map[string]any `yaml:"proxies"`
+	head := doRequest(t, panel, "HEAD", path+"?target=clash", "", nil, 200)
+	if got := head.Header.Get("Content-Disposition"); got != filename {
+		t.Errorf("HEAD filename = %q, want %q", got, filename)
 	}
+	head.Body.Close()
+	type clashProfile struct {
+		Proxies       []map[string]any          `yaml:"proxies"`
+		Mode          string                    `yaml:"mode"`
+		Rules         []string                  `yaml:"rules"`
+		RuleProviders map[string]map[string]any `yaml:"rule-providers"`
+	}
+	var profile clashProfile
 	if err := yaml.Unmarshal(readResponse(t, response), &profile); err != nil {
 		t.Fatal(err)
 	}
 	if len(profile.Proxies) != 3 || profile.Proxies[0]["name"] != "Direct" ||
 		profile.Proxies[2]["dialer-proxy"] != profile.Proxies[1]["name"] {
 		t.Fatalf("Clash proxies = %+v", profile.Proxies)
+	}
+	if len(profile.RuleProviders) != 0 || profile.Mode != "" {
+		t.Fatal("existing Clash URL unexpectedly opted in to online rules")
+	}
+	var split clashProfile
+	if err := yaml.Unmarshal(readResponse(t, doRequest(t, panel, "GET", path+"?target=clash&rules=cn-split", "", nil, 200)), &split); err != nil {
+		t.Fatal(err)
+	}
+	wantRules := []string{"RULE-SET,nodeloom-non-cn-domains,节点选择", "RULE-SET,nodeloom-cn-domains,DIRECT",
+		"RULE-SET,nodeloom-cn-ips,DIRECT,no-resolve", "MATCH,节点选择"}
+	if split.Mode != "rule" || len(split.Rules) < len(wantRules) || !slices.Equal(split.Rules[len(split.Rules)-len(wantRules):], wantRules) ||
+		len(split.Proxies) != len(profile.Proxies) || len(split.RuleProviders) != 3 {
+		t.Fatalf("unexpected online rule configuration: mode %q, rules %v, providers %v", split.Mode, split.Rules, split.RuleProviders)
+	}
+	if provider := split.RuleProviders["nodeloom-cn-ips"]; provider["behavior"] != "ipcidr" || provider["proxy"] != "节点选择" ||
+		provider["format"] != "mrs" || provider["interval"] != 86400 {
+		t.Fatalf("unexpected IP rule provider: %v", provider)
 	}
 	response = doRequest(t, panel, "GET", path+"?target=v2ray", "", nil, 200)
 	if response.Header.Get("Content-Type") != "text/plain; charset=utf-8" || response.Header.Get("X-NodeLoom-Skipped-Count") != "1" {

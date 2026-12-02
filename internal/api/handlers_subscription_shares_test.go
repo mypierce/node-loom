@@ -65,6 +65,11 @@ func TestPersonalSubscriptions(t *testing.T) {
 		strings.Contains(clash, "Beta") || strings.Contains(clash, "Chain") {
 		t.Fatalf("unexpected selective Clash profile: %s", clash)
 	}
+	split := string(readResponse(t, doRequest(t, panel, "GET", link+"?target=clash&rules=cn-split", "", nil, 200)))
+	if !strings.Contains(split, "RULE-SET,nodeloom-cn-domains,DIRECT") || !strings.Contains(split, "Alpha · IPv4") ||
+		strings.Contains(split, "Beta") || strings.Contains(split, "Chain") {
+		t.Fatal("online rules did not preserve personal subscription's route selection")
+	}
 	uri := readResponse(t, doRequest(t, panel, "GET", link+"?target=v2ray", "", nil, 200))
 	decoded, err := base64.StdEncoding.DecodeString(string(uri))
 	if err != nil || len(strings.Split(string(decoded), "\n")) != 2 || strings.Contains(string(decoded), "192.0.2.2") {
@@ -91,6 +96,11 @@ func TestPersonalSubscriptions(t *testing.T) {
 	fields.RouteIDs, fields.ExpiresAt = []string{b.ID}, time.Now().Add(time.Hour).Unix()
 	doRequest(t, panel, "PUT", path, jsonBody(t, fields), session, 200).Body.Close()
 	response := doRequest(t, panel, "GET", link+"?target=clash", "", nil, 200)
+	filename := response.Header.Get("Content-Disposition")
+	if !strings.HasPrefix(filename, `attachment; filename="Node-Loom-Share-`) ||
+		!strings.HasSuffix(filename, `.yaml"`) || strings.Contains(filename, fields.Name) {
+		t.Errorf("personal profile should have an independent filename: %q", filename)
+	}
 	if got := response.Header.Get("Subscription-Userinfo"); !strings.HasSuffix(got, fmt.Sprint("expire=", fields.ExpiresAt)) {
 		t.Errorf("unexpected expiration header %q", got)
 	}
@@ -110,7 +120,11 @@ func TestPersonalSubscriptions(t *testing.T) {
 	rotated := getToken("POST", "/rotate")
 	doRequest(t, panel, "GET", link+"?target=clash", "", nil, 401).Body.Close()
 	newLink := "/sub/" + rotated + "?target=clash"
-	doRequest(t, panel, "GET", newLink, "", nil, 200).Body.Close()
+	response = doRequest(t, panel, "GET", newLink, "", nil, 200)
+	if next := response.Header.Get("Content-Disposition"); next == filename || strings.Contains(next, rotated) {
+		t.Errorf("replacement share link did not get an independent filename: %q", next)
+	}
+	response.Body.Close()
 	if _, err := store.DeleteRoute(ctx, b.ID); err != nil {
 		t.Fatal(err)
 	}
