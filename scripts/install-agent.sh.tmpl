@@ -112,13 +112,50 @@ main() {
         return 1
     fi
 {{end -}}
-    printf 'NODELOOM_SERVER=%s\nNODELOOM_NODE_TOKEN=%s\n' "$panel" "$token" > "$work_dir/agent.env"
+    write_agent_environment "$panel" "$token" /etc/nodeloom/agent.env "$work_dir/agent.env"
     # Publish the HTTPS endpoint before replacing the binary. Older agents can
     # use the new endpoint if the installation stops between the two writes.
     install -m 0600 "$work_dir/agent.env" /etc/nodeloom/agent.env.new
     mv -f /etc/nodeloom/agent.env.new /etc/nodeloom/agent.env
     install_binary_atomic "$work_dir/agent" "$agent_path"
     install_service "$work_dir"
+}
+
+write_agent_environment() {
+    local panel=$1 token=$2 previous=$3 staged=$4
+    local terminal_override='' terminal_user
+    printf 'NODELOOM_SERVER=%s\nNODELOOM_NODE_TOKEN=%s\n' "$panel" "$token" > "$staged"
+    if [[ -f "$previous" ]]; then
+        terminal_override=$(sed -n '/^[[:blank:]]*NODELOOM_TERMINAL_USER[[:blank:]]*=/p' "$previous")
+    fi
+    if [[ -n "$terminal_override" ]]; then
+        printf '%s\n' "$terminal_override" >> "$staged"
+    elif terminal_user=$(ensure_terminal_account); then
+        # Keep the installer default separate so a service override, including
+        # an explicitly empty value, takes precedence over EnvironmentFile.
+        printf 'NODELOOM_TERMINAL_DEFAULT_USER=%s\n' "$terminal_user" >> "$staged"
+    else
+        printf '%s\n' 'Could not provision the default online terminal account. Set NODELOOM_TERMINAL_USER to an existing non-root account to enable it.' >&2
+    fi
+}
+
+ensure_terminal_account() {
+    local name=nodeloom-term home=/var/lib/nodeloom-terminal
+    if ! id -u "$name" >/dev/null 2>&1; then
+        [[ ! -e "$home" && ! -L "$home" ]] || return 1
+        if command -v useradd >/dev/null; then
+            useradd -r -m -U -d "$home" -s /bin/false "$name" || return 1
+        else
+            addgroup -S "$name" && adduser -S -D -h "$home" -s /bin/false -G "$name" "$name" || return 1
+        fi
+    fi
+    [[ -d "$home" && ! -L "$home" && $(id -nG "$name") == "$name" ]] || return 1
+    awk -F: -v name="$name" -v home="$home" '
+        $1 == name && $3 > 0 && $4 > 0 && $6 == home && $7 == "/bin/false" { found = 1 }
+        END { exit !found }
+    ' /etc/passwd || return 1
+    chmod 0700 "$home" || return 1
+    printf '%s' "$name"
 }
 
 install_service() {

@@ -44,10 +44,14 @@ func main() {
 			*token = os.Getenv("PULSERELAY_NODE_TOKEN")
 		}
 	}
+	terminalUser, configured := os.LookupEnv("NODELOOM_TERMINAL_USER")
+	if !configured {
+		terminalUser = os.Getenv("NODELOOM_TERMINAL_DEFAULT_USER")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := agent.Run(ctx, *server, *token, *name, *allowInsecure, *sshPort, os.Getenv("NODELOOM_TERMINAL_USER"),
+	if err := agent.Run(ctx, *server, *token, *name, *allowInsecure, *sshPort, terminalUser,
 		agent.SupervisorOptions{StateDir: *stateDir, SingboxBin: *singboxBin, RealmBin: *realmBin}); err != nil {
 		slog.Error("agent failed", "error", err)
 		os.Exit(1)

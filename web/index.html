@@ -252,11 +252,8 @@
                       <a x-show="node.online && node.agent?.terminal_available" :href="'/nodes/' + encodeURIComponent(node.id) + '/terminal'"
                          target="_blank" rel="noopener">在线终端</a>
                       <button x-show="!node.online || !node.agent?.terminal_available" type="button" disabled
-                              title="需要在线探针，并在节点本机设置 NODELOOM_TERMINAL_USER">在线终端</button>
-                      <a x-show="node.online && node.agent?.ssh_available" :href="'/nodes/' + encodeURIComponent(node.id) + '/ssh'"
-                         target="_blank" rel="noopener">SSH 终端</a>
-                      <button x-show="!node.online || !node.agent?.ssh_available" type="button" disabled
-                              title="需要在线且已启用 SSH 的新版探针">SSH 终端</button>
+                              :title="node.online ? '在节点上重新执行安装命令，或检查 Agent 的终端账户设置' : '等 Agent 重新上线即可连接'"
+                              x-text="node.online ? '在线终端未启用' : '在线终端 · 主机离线'"></button>
                       <button type="button" :disabled="busy" @click="access(node, 'install')">安装命令</button>
                       <button type="button" :disabled="busy" @click="access(node)">手动接入</button>
                       <button type="button" :disabled="busy" @click="edit(node)">编辑主机</button>

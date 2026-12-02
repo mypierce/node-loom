@@ -60,6 +60,7 @@ func TestInstallAgentAuthenticationAndRendering(t *testing.T) {
 		"x86_64|amd64) arch=amd64", "aarch64|arm64) arch=arm64", "$panel/dl/agent/$arch",
 		"command -v sing-box", "command -v realm", "install -m 0600",
 		"EnvironmentFile=/etc/nodeloom/agent.env", "NODELOOM_NODE_TOKEN=%s",
+		"write_agent_environment", "NODELOOM_TERMINAL_DEFAULT_USER=%s",
 		"ExecStart=/usr/local/bin/nodeloom-agent --state-dir /var/lib/nodeloom",
 		"/etc/systemd/system/nodeloom-agent.service", "systemctl enable nodeloom-agent.service",
 		"systemctl restart nodeloom-agent.service",
@@ -82,6 +83,53 @@ func TestInstallAgentAuthenticationAndRendering(t *testing.T) {
 		t.Fatal(err)
 	}
 	doRequest(t, panel, "GET", path, "", nil, 401).Body.Close()
+}
+
+func TestInstallerTerminalEnvironment(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	panel, store, _ := startTestServer(t)
+	panel = httptest.NewTLSServer(panel.Config.Handler)
+	defer panel.Close()
+	node, err := store.CreateNode(t.Context(), db.NodeFields{Name: "Terminal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readResponse(t, doRequest(t, panel, "GET", "/install.sh?token="+node.Token, "", nil, 200))
+	script, _, _ := strings.Cut(string(body), "\nmain \"$@\"")
+	for _, test := range []struct {
+		name, existing, account, want string
+	}{
+		{"new install", "", "printf nodeloom-term", "NODELOOM_TERMINAL_DEFAULT_USER=nodeloom-term\n"},
+		{"custom account", "NODELOOM_TERMINAL_USER='ubuntu'\n", "exit 1", "NODELOOM_TERMINAL_USER='ubuntu'\n"},
+		{"disabled", "NODELOOM_TERMINAL_USER=\n", "exit 1", "NODELOOM_TERMINAL_USER=\n"},
+		{"provisioning failed", "", "return 1", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			previous, staged := filepath.Join(dir, "previous"), filepath.Join(dir, "staged")
+			if test.existing != "" {
+				if err := os.WriteFile(previous, []byte(test.existing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.CommandContext(t.Context(), bash, "-c", script+"\nensure_terminal_account() { "+test.account+"; }\n"+
+				`write_agent_environment https://example.test token "$1" "$2"`, "bash", previous, staged)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("could not write Agent environment: %v: %s", err, output)
+			}
+			content, err := os.ReadFile(staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "NODELOOM_SERVER=https://example.test\nNODELOOM_NODE_TOKEN=token\n" + test.want; string(content) != want {
+				t.Fatalf("staged environment = %q, want %q", content, want)
+			}
+		})
+	}
 }
 
 func TestEnrollmentInstaller(t *testing.T) {

@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	initialBackoff = time.Second
-	maxBackoff     = 30 * time.Second
+	initialBackoff        = time.Second
+	maxBackoff            = 30 * time.Second
+	publicIPv6RouteTarget = "[2606:4700:4700::1111]:443"
 )
 
 func Run(ctx context.Context, server, token, name string, allowInsecure bool, sshPort int, terminalUser string, options SupervisorOptions) error {
@@ -260,7 +261,17 @@ func writeMessage[T any](conn *websocket.Conn, message proto.Message[T]) error {
 }
 
 func publicAddresses() (ipv4, ipv6 string) {
+	// Let the kernel choose a source address for an Internet route. Connecting
+	// a UDP socket without writing to it doesn't send a probe to the target.
+	source := routeSourceAddress("udp6", publicIPv6RouteTarget)
 	addresses, _ := net.InterfaceAddrs()
+	return selectPublicAddresses(addresses, source)
+}
+
+func selectPublicAddresses(addresses []net.Addr, preferredIPv6 netip.Addr) (ipv4, ipv6 string) {
+	if preferredIPv6.Is6() && preferredIPv6.IsGlobalUnicast() && !preferredIPv6.IsPrivate() {
+		ipv6 = preferredIPv6.String()
+	}
 	carrierNAT := netip.MustParsePrefix("100.64.0.0/10")
 	for _, address := range addresses {
 		prefix, err := netip.ParsePrefix(address.String())
@@ -282,16 +293,8 @@ func publicAddresses() (ipv4, ipv6 string) {
 }
 
 func localIPv4Address() string {
-	if conn, err := net.Dial("udp4", "1.1.1.1:80"); err == nil {
-		defer conn.Close()
-		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
-			if ip, ok := netip.AddrFromSlice(addr.IP); ok {
-				ip = ip.Unmap()
-				if ip.Is4() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
-					return ip.String()
-				}
-			}
-		}
+	if ip := routeSourceAddress("udp4", "1.1.1.1:80"); ip.Is4() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+		return ip.String()
 	}
 	addresses, _ := net.InterfaceAddrs()
 	for _, address := range addresses {
@@ -305,4 +308,16 @@ func localIPv4Address() string {
 		}
 	}
 	return ""
+}
+
+func routeSourceAddress(network, destination string) netip.Addr {
+	conn, err := net.Dial(network, destination)
+	if err != nil {
+		return netip.Addr{}
+	}
+	defer conn.Close()
+	if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		return addr.AddrPort().Addr().Unmap()
+	}
+	return netip.Addr{}
 }
