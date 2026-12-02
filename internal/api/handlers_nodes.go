@@ -38,6 +38,24 @@ func (s *server) getNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nodeWithToken{Node: node, Token: node.Token})
 }
 
+func (s *server) suggestNodeName(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	node, err := s.store.Node(ctx, r.PathValue("id"))
+	if err != nil {
+		handleDBError(w, err)
+		return
+	}
+	name := node.NodeGeoIP.SuggestedName()
+	if name == "" {
+		name = s.lookupGeoIP(ctx, node.PublicIPv4, node.PublicIPv6).SuggestedName()
+	}
+	if name == "" {
+		writeError(w, http.StatusUnprocessableEntity, "node GeoIP name unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": name})
+}
+
 func (s *server) createNode(w http.ResponseWriter, r *http.Request) {
 	var fields db.NodeFields
 	if !readJSON(w, r, &fields) {

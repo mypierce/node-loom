@@ -29,7 +29,7 @@ func (s *Store) NodeByMachineID(ctx context.Context, machineID string) (Node, er
 func (s *Store) EnrollNode(ctx context.Context, fields NodeFields, hostname, machineID, arch, ipv4, ipv6, localIPv4 string, location NodeGeoIP) (Node, error) {
 	var namePending bool
 	if strings.TrimSpace(fields.Name) == "" {
-		name := geoIPNodeName(location)
+		name := location.SuggestedName()
 		namePending = name == ""
 		fields.Name = cmp.Or(name, strings.TrimSpace(hostname), "Node-Loom Agent")
 	}
@@ -91,7 +91,7 @@ func (s *Store) UpdateNodeGeoIP(ctx context.Context, id string, location NodeGeo
 }
 
 func finishGeoIPName(ctx context.Context, tx *sql.Tx, node *Node) error {
-	name := geoIPNodeName(node.NodeGeoIP)
+	name := node.NodeGeoIP.SuggestedName()
 	if !node.geoIPNamePending || name == "" {
 		return nil
 	}
@@ -103,7 +103,7 @@ func finishGeoIPName(ctx context.Context, tx *sql.Tx, node *Node) error {
 	return nil
 }
 
-func geoIPNodeName(location NodeGeoIP) string {
+func (location NodeGeoIP) SuggestedName() string {
 	if location.CountryCode == "" || location.ISP == "" {
 		return ""
 	}

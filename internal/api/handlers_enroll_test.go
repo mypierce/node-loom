@@ -207,6 +207,55 @@ func TestEnrollNameAfterGeoIPBackfill(t *testing.T) {
 	}
 }
 
+func TestSuggestNodeName(t *testing.T) {
+	panel, store, _ := startTestServerWithGeoIP(t, mockKoreaGeoIP(t, func(req *http.Request) {
+		if req.URL.Path != "/8.8.8.8" {
+			t.Errorf("unexpected GeoIP lookup = %s", req.URL)
+		}
+	}))
+	ctx := t.Context()
+	cookie := loginCookie(t, panel)
+	for _, test := range []struct {
+		name, address, want string
+		location            db.NodeGeoIP
+		status              int
+	}{
+		{name: "stored GeoIP", want: "🇭🇰 HK · Wawo", location: db.NodeGeoIP{CountryCode: "HK", ISP: "Wawo"}, status: 200},
+		{name: "look up public IP", address: "8.8.8.8", want: "🇰🇷 KR · Oracle", status: 200},
+		{name: "private IP only", address: "192.168.0.5", status: 422},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			node, err := store.EnrollNode(ctx, db.NodeFields{Name: "wrong-hostname", Role: "landing"},
+				"wrong-hostname", test.name, "arm64", test.address, "", "", test.location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/nodes/" + node.ID
+			doRequest(t, panel, "GET", path+"/suggested-name", "", nil, 401).Body.Close()
+			result := decodeBody[map[string]string](t, doRequest(t, panel, "GET", path+"/suggested-name", "", cookie, test.status))
+			if result["name"] != test.want {
+				t.Fatalf("suggested name = %q, want %q", result["name"], test.want)
+			}
+			current, err := store.Node(ctx, node.ID)
+			if err != nil || current != node {
+				t.Fatalf("preview changed the stored node: %+v, %v", current, err)
+			}
+			if test.status == 200 {
+				node.Name = test.want
+				body, err := json.Marshal(node.NodeFields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				doRequest(t, panel, "PUT", path, string(body), cookie, 200).Body.Close()
+				current, err := store.Node(ctx, node.ID)
+				if err != nil || current != node {
+					t.Fatalf("save did not preserve node settings: %+v, %v", current, err)
+				}
+			}
+		})
+	}
+}
+
 func TestConcurrentEnrollmentWithPeerIP(t *testing.T) {
 	panel, store, _ := startTestServerWithGeoIP(t, mockKoreaGeoIP(t, func(req *http.Request) {
 		if req.URL.Path != "/2606:4700::1111" {

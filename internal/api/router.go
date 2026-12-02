@@ -89,6 +89,7 @@ func newRouterWithExternalClient(ctx context.Context, store *db.Store, agents *h
 	mux.HandleFunc("GET /api/nodes", s.requireLogin(s.listNodes))
 	mux.HandleFunc("POST /api/nodes", s.requireLogin(s.createNode))
 	mux.HandleFunc("GET /api/nodes/{id}", s.requireLogin(s.getNode))
+	mux.HandleFunc("GET /api/nodes/{id}/suggested-name", s.requireLogin(s.suggestNodeName))
 	mux.HandleFunc("PUT /api/nodes/{id}", s.requireLogin(s.updateNode))
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.requireLogin(s.deleteNode))
 	mux.HandleFunc("GET /api/nodes/metrics", s.requireLogin(s.metrics))

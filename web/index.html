@@ -600,8 +600,9 @@
 
     <form x-show="mode === 'edit'" @submit.prevent="save" class="mt-5 space-y-3">
       <label class="block">主机名称
-        <input x-ref="name" x-model="form.name" class="field" maxlength="120" required>
+        <input x-ref="name" x-model="form.name" class="field" maxlength="120" :disabled="busy" required>
       </label>
+      <button x-show="target" class="button" type="button" :disabled="busy" @click="suggestNodeName">按地区和服务商命名</button>
       <div class="grid grid-cols-2 gap-3">
         <label>角色
           <select x-model="form.role" class="field">
@@ -1459,6 +1460,12 @@
             tags: node?.tags || '', override_host: node?.override_host || '', nat_mode: node?.nat_mode || '' };
           this.show('edit');
         },
+        suggestNodeName() {
+          return this.action(async () => {
+            const node = await this.request('/api/nodes/' + encodeURIComponent(this.target.id) + '/suggested-name');
+            this.form.name = node.name;
+          }, '无法获取主机名称，请重试。');
+        },
         save() {
           return this.action(async () => {
             if (this.target) {
@@ -2190,6 +2197,7 @@
             'passkey request failed': '服务器无法完成 Passkey 验证，请重试。',
             'not found': '资源已删除或不存在。',
             'node name is required': '请输入主机名称。',
+            'node GeoIP name unavailable': '暂时无法识别完整的地区和服务商，请确认节点已上报公网地址后重试。',
             'role must be line, landing, or both': '请选择有效角色。',
             'nat_mode must be auto, direct, or nat': '请选择有效的网络类型。',
             'inbound name is required': '请输入入站名称。',
